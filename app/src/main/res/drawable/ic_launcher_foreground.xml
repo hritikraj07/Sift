@@ -1,0 +1,29 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Back tilted card representing gallery stack -->
+    <path
+        android:fillColor="#F9E6D5"
+        android:strokeColor="#171313"
+        android:strokeWidth="3.2"
+        android:strokeLineJoin="round"
+        android:pathData="M34,34 L63,29 C66.2,28.4 69.2,30.5 69.8,33.7 L75,62 C75.6,65.2 73.5,68.2 70.3,68.8 L41.3,73.8 C38.1,74.4 35.1,72.3 34.5,69.1 L29.3,40.8 C28.7,37.6 30.8,34.6 34,34 Z" />
+    <!-- Front ink card angled in a swipe motion -->
+    <path
+        android:fillColor="#171313"
+        android:pathData="M41.5,33 L68.5,33 C72.6,33 76,36.4 76,40.5 L76,67.5 C76,71.6 72.6,75 68.5,75 L41.5,75 C37.4,75 34,71.6 34,67.5 L34,40.5 C34,36.4 37.4,33 41.5,33 Z" />
+    <!-- Bold swipe slash cut across the front card -->
+    <path
+        android:fillColor="#FF573E"
+        android:pathData="M44,61.5 L61.5,41 L67.5,41 L50,61.5 Z" />
+    <!-- Crisp cream swipe chevron cue -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#F9E6D5"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M56.5,58 L65,58 M61.2,54.2 L65,58 L61.2,61.8" />
+</vector>

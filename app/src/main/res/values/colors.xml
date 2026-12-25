@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="sift_light_bg">#FAF8F6</color>
+    <color name="sift_ink">#161514</color>
+    <color name="sift_coral">#D03F27</color>
+    <color name="sift_dark_bg">#111112</color>
+</resources>

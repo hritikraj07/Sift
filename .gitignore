@@ -1,0 +1,48 @@
+# Gradle & build outputs
+.gradle/
+.kotlin/
+build/
+**/build/
+captures/
+.externalNativeBuild/
+.cxx/
+release/
+
+# Local & IDE files
+local.properties
+*.iml
+.idea/
+*.ipr
+*.iws
+.vscode/
+
+# Signing keys, secrets & private configs
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+keystore.properties
+signing.properties
+google-services.json
+.env
+.env.*
+
+# Built binaries
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Logs & temp files
+*.log
+*.tmp
+*.bak
+*.swp
+hs_err_pid*
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
