@@ -27,6 +27,11 @@ data class SafDeleteBatchResult(
     val failedNames: List<String>
 )
 
+sealed class SafGrantResult {
+    data class Granted(val folder: SafFolder, val alreadyConnected: Boolean) : SafGrantResult()
+    data class Failed(val message: String) : SafGrantResult()
+}
+
 class FilesDataSource(private val context: Context) {
 
     fun getStorageOverview(): StorageOverview {
@@ -41,12 +46,26 @@ class FilesDataSource(private val context: Context) {
 
     fun hasPersistedTreeAccess(treeUri: String): Boolean {
         val target = runCatching { treeUri.toUri() }.getOrNull() ?: return false
-        return context.contentResolver.persistedUriPermissions.any {
+        val hasPerm = context.contentResolver.persistedUriPermissions.any {
             it.uri == target && it.isReadPermission
         }
+        if (!hasPerm) return false
+        return runCatching {
+            val rootDocId = DocumentsContract.getTreeDocumentId(target)
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(target, rootDocId)
+            context.contentResolver.query(
+                docUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                null,
+                null,
+                null
+            )?.use { cursor -> cursor.moveToFirst() } == true
+        }.getOrDefault(false)
     }
 
-    fun takeTreePermission(treeUri: Uri): SafFolder? {
+    fun takeTreePermission(treeUri: Uri, existingUris: Set<String> = emptySet()): SafGrantResult {
+        val uriStr = treeUri.toString()
+        val alreadyConnected = uriStr in existingUris && hasPersistedTreeAccess(uriStr)
         return runCatching {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
                 Intent.FLAG_GRANT_WRITE_URI_PERMISSION
@@ -62,12 +81,20 @@ class FilesDataSource(private val context: Context) {
             val title = doc?.name?.takeIf { it.isNotBlank() }
                 ?: DocumentsContract.getTreeDocumentId(treeUri).substringAfterLast(':').substringAfterLast('/')
                     .ifBlank { "Selected Folder" }
-            SafFolder(
-                treeUri = treeUri.toString(),
-                displayName = title,
-                addedAtMs = System.currentTimeMillis()
+            SafGrantResult.Granted(
+                folder = SafFolder(
+                    treeUri = uriStr,
+                    displayName = title,
+                    addedAtMs = System.currentTimeMillis(),
+                    isAccessible = true
+                ),
+                alreadyConnected = alreadyConnected
             )
-        }.getOrNull()
+        }.getOrElse {
+            SafGrantResult.Failed(
+                "Android restricts access to certain protected folders such as the storage root or Android/data. Try choosing a subfolder inside Documents, Pictures, Music, or Download."
+            )
+        }
     }
 
     fun releaseTreePermission(treeUri: String) {
@@ -87,8 +114,9 @@ class FilesDataSource(private val context: Context) {
         val seenKeys = HashSet<String>()
 
         // 1. Accessible SAF document trees granted by the user.
+        // Deduplicate overlapping parent/child trees via canonical document keys.
         for (folder in safFolders) {
-            if (!hasPersistedTreeAccess(folder.treeUri)) continue
+            if (!folder.isAccessible || !hasPersistedTreeAccess(folder.treeUri)) continue
             val treeUri = runCatching { folder.treeUri.toUri() }.getOrNull() ?: continue
             val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
                 ?: continue
@@ -235,7 +263,8 @@ class FilesDataSource(private val context: Context) {
                     val canDel = (flags and DocumentsContract.Document.FLAG_SUPPORTS_DELETE) != 0
                     val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId).toString()
                     val key = "saf:$docUri"
-                    if (!seenKeys.add(key)) continue
+                    val canonicalKey = "safdoc:${treeUri.authority.orEmpty()}:$childId"
+                    if (!seenKeys.add(canonicalKey)) continue
                     val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
                     val resolvedMime = if (mime == "application/octet-stream" && ext.isNotEmpty()) {
                         MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: mime

@@ -24,6 +24,7 @@ import com.sift.gallery.domain.model.ThemeMode
 import com.sift.gallery.domain.model.UndoDuration
 import com.sift.gallery.domain.model.UserPreferences
 import com.sift.gallery.media.DeleteRequestPlan
+import com.sift.gallery.media.SafGrantResult
 import com.sift.gallery.repository.SiftRepository
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,6 +73,9 @@ class MainViewModel(val repository: SiftRepository) : ViewModel() {
 
     private val _deleteMessage = MutableStateFlow<String?>(null)
     val deleteMessage: StateFlow<String?> = _deleteMessage.asStateFlow()
+
+    private val _safMessage = MutableStateFlow<String?>(null)
+    val safMessage: StateFlow<String?> = _safMessage.asStateFlow()
 
     private val _metadataDetail = MutableStateFlow<MediaMetadataDetail?>(null)
     val metadataDetail: StateFlow<MediaMetadataDetail?> = _metadataDetail.asStateFlow()
@@ -135,19 +139,31 @@ class MainViewModel(val repository: SiftRepository) : ViewModel() {
     fun onSafTreeSelected(treeUri: Uri?) {
         if (treeUri == null) return
         viewModelScope.launch {
-            val folder = repository.addSafFolder(treeUri)
-            _deleteMessage.value = if (folder != null) {
-                "Added folder access: ${folder.displayName}"
-            } else {
-                "Could not open selected folder."
+            val message = when (val result = repository.addSafFolder(treeUri)) {
+                is SafGrantResult.Granted -> {
+                    if (result.alreadyConnected) {
+                        "${result.folder.displayName} is already connected."
+                    } else {
+                        "Connected ${result.folder.displayName}."
+                    }
+                }
+                is SafGrantResult.Failed -> result.message
             }
+            _safMessage.value = message
+            _deleteMessage.value = message
         }
+    }
+
+    fun consumeSafMessage() {
+        _safMessage.value = null
     }
 
     fun removeSafFolder(treeUri: String) {
         viewModelScope.launch {
             repository.removeSafFolder(treeUri)
-            _deleteMessage.value = "Removed folder access."
+            val msg = "Disconnected folder from Sift. Your files remain on the device."
+            _safMessage.value = msg
+            _deleteMessage.value = msg
         }
     }
 

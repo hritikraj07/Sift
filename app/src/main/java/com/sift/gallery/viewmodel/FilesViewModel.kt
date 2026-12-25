@@ -40,19 +40,35 @@ data class FilesUiState(
     val selectionMode: Boolean = false,
     val selectedFileIds: Set<String> = emptySet(),
     val categoryCounts: Map<FileCategory, Int> = emptyMap(),
+    val allFiles: List<DeviceFileItem> = emptyList(),
     val displayedFiles: List<DeviceFileItem> = emptyList(),
     val safFolders: List<SafFolder> = emptyList(),
     val browserState: FilesBrowserState = FilesBrowserState(),
     val detailItem: DeviceFileItem? = null,
-    val statusBanner: String? = null
+    val statusBanner: String? = null,
+    val setupDismissed: Boolean = false
 ) {
     val isBrowsingFolder: Boolean get() = browserState.activeTreeUri != null
+    val hasRevokedFolders: Boolean get() = safFolders.any { !it.isAccessible }
+    val showAccessSetup: Boolean
+        get() = !isLoading &&
+            !isBrowsingFolder &&
+            safFolders.isEmpty() &&
+            allFiles.isEmpty() &&
+            !setupDismissed
     val selectedItems: List<DeviceFileItem>
         get() {
-            val source = if (isBrowsingFolder) browserState.directoryItems else displayedFiles
+            val source = if (isBrowsingFolder) browserState.directoryItems else allFiles
             return source.filter { it.id in selectedFileIds && !it.isDirectory }
         }
     val selectedTotalBytes: Long get() = selectedItems.sumOf { it.sizeBytes }
+    val canDeleteSelected: Boolean get() = selectedItems.any { it.canDelete }
+    val allVisibleSelected: Boolean
+        get() {
+            val visible = (if (isBrowsingFolder) browserState.directoryItems else displayedFiles)
+                .filterNot { it.isDirectory }
+            return visible.isNotEmpty() && visible.all { it.id in selectedFileIds }
+        }
 }
 
 class FilesViewModel(private val repository: SiftRepository) : ViewModel() {
@@ -62,6 +78,7 @@ class FilesViewModel(private val repository: SiftRepository) : ViewModel() {
     private val selectionState = MutableStateFlow(SelectionState())
     private val detailItem = MutableStateFlow<DeviceFileItem?>(null)
     private val statusBanner = MutableStateFlow<String?>(null)
+    private val setupDismissed = MutableStateFlow(false)
 
     private data class QueryParams(
         val searchQuery: String = "",
@@ -89,8 +106,10 @@ class FilesViewModel(private val repository: SiftRepository) : ViewModel() {
         queryParams,
         browserState,
         selectionState,
-        combine(detailItem, statusBanner) { detail, banner -> detail to banner }
-    ) { data, params, browser, selection, detailPair ->
+        combine(detailItem, statusBanner, setupDismissed) { detail, banner, dismissed ->
+            Triple(detail, banner, dismissed)
+        }
+    ) { data, params, browser, selection, detailTriple ->
         val counts = FileCategory.entries.associateWith { category ->
             if (category == FileCategory.ALL) {
                 data.files.size
@@ -137,11 +156,13 @@ class FilesViewModel(private val repository: SiftRepository) : ViewModel() {
             selectionMode = selection.active,
             selectedFileIds = selection.ids,
             categoryCounts = counts,
+            allFiles = data.files,
             displayedFiles = filtered,
             safFolders = data.folders,
             browserState = sortedBrowser,
-            detailItem = detailPair.first,
-            statusBanner = detailPair.second
+            detailItem = detailTriple.first,
+            statusBanner = detailTriple.second,
+            setupDismissed = detailTriple.third
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), FilesUiState(isLoading = true))
 
@@ -178,8 +199,18 @@ class FilesViewModel(private val repository: SiftRepository) : ViewModel() {
     }
 
     fun selectCategory(category: FileCategory) {
+        // Preserve multi-file selection across category switches.
         queryParams.value = queryParams.value.copy(category = category)
-        clearSelection()
+    }
+
+    fun dismissAccessSetup() {
+        setupDismissed.value = true
+    }
+
+    fun onFolderRemoved(treeUri: String) {
+        if (browserState.value.activeTreeUri == treeUri) {
+            exitFolderBrowser()
+        }
     }
 
     fun setSortBy(sortBy: FileSortBy) {
@@ -215,11 +246,26 @@ class FilesViewModel(private val repository: SiftRepository) : ViewModel() {
         selectionState.value = SelectionState(active = cur.isNotEmpty() || selectionState.value.active, ids = cur)
     }
 
+    fun toggleSelectAllVisible() {
+        val current = uiState.value
+        val visibleIds = (if (current.isBrowsingFolder) current.browserState.directoryItems else current.displayedFiles)
+            .filterNot { it.isDirectory }
+            .mapTo(HashSet()) { it.id }
+        if (visibleIds.isEmpty()) return
+        val curIds = selectionState.value.ids.toMutableSet()
+        if (visibleIds.all { it in curIds }) {
+            curIds.removeAll(visibleIds)
+        } else {
+            curIds.addAll(visibleIds)
+        }
+        selectionState.value = SelectionState(active = true, ids = curIds)
+    }
+
     fun selectAllVisible() {
         val current = uiState.value
         val source = if (current.isBrowsingFolder) current.browserState.directoryItems else current.displayedFiles
         val ids = source.filterNot { it.isDirectory }.mapTo(HashSet()) { it.id }
-        selectionState.value = SelectionState(active = true, ids = ids)
+        selectionState.value = SelectionState(active = true, ids = selectionState.value.ids + ids)
     }
 
     fun deselectAll() {

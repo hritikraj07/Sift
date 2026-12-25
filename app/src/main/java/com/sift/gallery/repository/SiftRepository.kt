@@ -38,6 +38,7 @@ import com.sift.gallery.media.FilesDataSource
 import com.sift.gallery.media.MediaDeleteController
 import com.sift.gallery.media.MediaStoreDataSource
 import com.sift.gallery.media.SafDeleteBatchResult
+import com.sift.gallery.media.SafGrantResult
 import com.sift.gallery.permissions.GalleryPermissionHelper
 import com.sift.gallery.utils.FormatUtils
 import kotlinx.coroutines.Dispatchers
@@ -85,7 +86,14 @@ class SiftRepository(
     val cachedHashCountFlow: Flow<Int> = dao.observeCachedHashCount()
 
     val safFoldersFlow: Flow<List<SafFolder>> = dao.observeSafFolders().map { rows ->
-        rows.map { SafFolder(it.treeUri, it.displayName, it.addedAtMs) }
+        rows.map {
+            SafFolder(
+                treeUri = it.treeUri,
+                displayName = it.displayName,
+                addedAtMs = it.addedAtMs,
+                isAccessible = filesDataSource.hasPersistedTreeAccess(it.treeUri)
+            )
+        }
     }
 
     val keptFileKeysFlow: Flow<Set<String>> = dao.observeKeptFileKeys().map { it.toSet() }
@@ -189,9 +197,14 @@ class SiftRepository(
         _filesError.value = null
         runCatching {
             val folders = dao.getSafFoldersOnce().map {
-                SafFolder(it.treeUri, it.displayName, it.addedAtMs)
+                SafFolder(
+                    treeUri = it.treeUri,
+                    displayName = it.displayName,
+                    addedAtMs = it.addedAtMs,
+                    isAccessible = filesDataSource.hasPersistedTreeAccess(it.treeUri)
+                )
             }
-            val validFolders = folders.filter { filesDataSource.hasPersistedTreeAccess(it.treeUri) }
+            val validFolders = folders.filter { it.isAccessible }
             val keptKeys = dao.observeKeptFileKeys().first().toSet()
             _deviceFiles.value = filesDataSource.loadAllAccessibleFiles(validFolders, keptKeys)
         }.onFailure { err ->
@@ -200,17 +213,20 @@ class SiftRepository(
         _isLoadingFiles.value = false
     }
 
-    suspend fun addSafFolder(treeUri: Uri): SafFolder? = withContext(Dispatchers.IO) {
-        val folder = filesDataSource.takeTreePermission(treeUri) ?: return@withContext null
-        dao.upsertSafFolder(
-            SafFolderEntity(
-                treeUri = folder.treeUri,
-                displayName = folder.displayName,
-                addedAtMs = folder.addedAtMs
+    suspend fun addSafFolder(treeUri: Uri): SafGrantResult = withContext(Dispatchers.IO) {
+        val existing = dao.getSafFoldersOnce().mapTo(HashSet()) { it.treeUri }
+        val result = filesDataSource.takeTreePermission(treeUri, existing)
+        if (result is SafGrantResult.Granted) {
+            dao.upsertSafFolder(
+                SafFolderEntity(
+                    treeUri = result.folder.treeUri,
+                    displayName = result.folder.displayName,
+                    addedAtMs = result.folder.addedAtMs
+                )
             )
-        )
-        refreshFilesIndex()
-        folder
+            refreshFilesIndex()
+        }
+        result
     }
 
     suspend fun removeSafFolder(treeUri: String) = withContext(Dispatchers.IO) {

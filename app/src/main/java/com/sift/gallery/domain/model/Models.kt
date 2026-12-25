@@ -281,7 +281,8 @@ data class DeviceFileItem(
 data class SafFolder(
     val treeUri: String,
     val displayName: String,
-    val addedAtMs: Long
+    val addedAtMs: Long,
+    val isAccessible: Boolean = true
 )
 
 data class SafFolderNavigationNode(

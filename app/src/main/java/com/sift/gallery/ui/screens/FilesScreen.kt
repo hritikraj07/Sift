@@ -3,6 +3,8 @@ package com.sift.gallery.ui.screens
 import android.text.format.DateUtils
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -111,8 +113,7 @@ fun FilesScreen(
     onToggleSelectionMode: () -> Unit,
     onStartSelectionWith: (DeviceFileItem) -> Unit,
     onToggleFileSelected: (DeviceFileItem) -> Unit,
-    onSelectAllVisible: () -> Unit,
-    onDeselectAll: () -> Unit,
+    onToggleSelectAllVisible: () -> Unit,
     onClearSelection: () -> Unit,
     onOpenSafFolderRoot: (SafFolder) -> Unit,
     onOpenSubfolder: (DeviceFileItem) -> Unit,
@@ -125,12 +126,14 @@ fun FilesScreen(
     onKeepFiles: (List<DeviceFileItem>) -> Unit,
     onDeleteFiles: (List<DeviceFileItem>) -> Unit,
     onSwipeFiles: (SortScope) -> Unit,
+    onDismissAccessSetup: () -> Unit,
     onDismissBanner: () -> Unit
 ) {
     val colors = LocalSiftColors.current
     val reduceMotion = LocalReduceMotion.current
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var pendingConfirmDelete by remember { mutableStateOf<List<DeviceFileItem>?>(null) }
+    var showManageFoldersSheet by remember { mutableStateOf(false) }
 
     val activeItems = if (uiState.isBrowsingFolder) {
         uiState.browserState.directoryItems
@@ -166,122 +169,175 @@ fun FilesScreen(
             .statusBarsPadding()
             .imePadding()
     ) {
+        if (uiState.showAccessSetup) {
+            FilesAccessSetupContent(
+                statusBanner = uiState.statusBanner,
+                onAddFolders = onAddSafFolder,
+                onSkipToFiles = onDismissAccessSetup,
+                onDismissBanner = onDismissBanner
+            )
+        } else {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top bar: Title + Search + Sort + Grid/List + Selection mode
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (uiState.isBrowsingFolder) {
-                            uiState.browserState.activeFolderName.ifBlank { "Folder" }
-                        } else {
-                            "Files"
-                        },
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val totalAccessible = uiState.categoryCounts[FileCategory.ALL] ?: 0
-                    Text(
-                        text = if (uiState.isBrowsingFolder) {
-                            "${FormatUtils.formatCount(activeItems.size, "item")} in connected folder"
-                        } else {
-                            FormatUtils.formatCount(totalAccessible, "accessible file")
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.heroCardMuted
-                    )
-                }
-
-                IconButton(
-                    onClick = { onSetSearchActive(!uiState.isSearchActive) },
-                    modifier = Modifier.semantics { contentDescription = "Search files" }
-                ) {
-                    Icon(
-                        painter = painterResource(
-                            if (uiState.isSearchActive) R.drawable.ic_close else R.drawable.ic_search
-                        ),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-
-                Box {
-                    IconButton(
-                        onClick = { sortMenuExpanded = true },
-                        modifier = Modifier.semantics { contentDescription = "Sort files" }
+            // Swap normal header for a compact selection header while in selection mode
+            AnimatedContent(
+                targetState = uiState.selectionMode,
+                transitionSpec = {
+                    val ms = if (reduceMotion) 0 else 160
+                    fadeIn(tween(ms)) togetherWith fadeOut(tween(ms))
+                },
+                label = "filesTopHeaderTransition"
+            ) { inSelection ->
+                if (inSelection) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_sort),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = sortMenuExpanded,
-                        onDismissRequest = { sortMenuExpanded = false }
-                    ) {
-                        FileSortBy.entries.forEach { option ->
-                            val isSelected = uiState.sortBy == option
-                            val dirLabel = if (isSelected) {
-                                if (uiState.sortAscending) " (Asc)" else " (Desc)"
+                        IconButton(
+                            onClick = onClearSelection,
+                            modifier = Modifier.semantics { contentDescription = "Close selection mode" }
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_close),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                        Text(
+                            text = if (uiState.selectedItems.isEmpty()) {
+                                "Select files"
                             } else {
-                                ""
-                            }
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "${option.label}$dirLabel",
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isSelected) colors.accentText else MaterialTheme.colorScheme.onSurface
-                                    )
+                                "${uiState.selectedItems.size} selected"
+                            },
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onToggleSelectAllVisible) {
+                            Text(
+                                text = if (uiState.allVisibleSelected) "Deselect all" else "Select all",
+                                color = colors.accentText
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (uiState.isBrowsingFolder) {
+                                    uiState.browserState.activeFolderName.ifBlank { "Folder" }
+                                } else {
+                                    "Files"
                                 },
-                                onClick = {
-                                    sortMenuExpanded = false
-                                    onSetSortBy(option)
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val totalAccessible = uiState.categoryCounts[FileCategory.ALL] ?: 0
+                            Text(
+                                text = if (uiState.isBrowsingFolder) {
+                                    "${FormatUtils.formatCount(activeItems.size, "item")} in connected folder"
+                                } else {
+                                    FormatUtils.formatCount(totalAccessible, "accessible file")
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.heroCardMuted
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { onSetSearchActive(!uiState.isSearchActive) },
+                            modifier = Modifier.semantics { contentDescription = "Search files" }
+                        ) {
+                            Icon(
+                                painter = painterResource(
+                                    if (uiState.isSearchActive) R.drawable.ic_close else R.drawable.ic_search
+                                ),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+
+                        Box {
+                            IconButton(
+                                onClick = { sortMenuExpanded = true },
+                                modifier = Modifier.semantics { contentDescription = "Sort files" }
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_sort),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = sortMenuExpanded,
+                                onDismissRequest = { sortMenuExpanded = false }
+                            ) {
+                                FileSortBy.entries.forEach { option ->
+                                    val isSelected = uiState.sortBy == option
+                                    val dirLabel = if (isSelected) {
+                                        if (uiState.sortAscending) " (Asc)" else " (Desc)"
+                                    } else {
+                                        ""
+                                    }
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "${option.label}$dirLabel",
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (isSelected) colors.accentText else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        },
+                                        onClick = {
+                                            sortMenuExpanded = false
+                                            onSetSortBy(option)
+                                        }
+                                    )
                                 }
+                            }
+                        }
+
+                        IconButton(
+                            onClick = onToggleViewMode,
+                            modifier = Modifier.semantics {
+                                contentDescription = if (uiState.viewMode == FileViewMode.LIST) {
+                                    "Switch to grid view"
+                                } else {
+                                    "Switch to list view"
+                                }
+                            }
+                        ) {
+                            Icon(
+                                painter = painterResource(
+                                    if (uiState.viewMode == FileViewMode.LIST) R.drawable.ic_grid else R.drawable.ic_list
+                                ),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onToggleSelectionMode,
+                            modifier = Modifier.semantics { contentDescription = "Select files" }
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_select_all),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onBackground
                             )
                         }
                     }
                 }
-
-                IconButton(
-                    onClick = onToggleViewMode,
-                    modifier = Modifier.semantics {
-                        contentDescription = if (uiState.viewMode == FileViewMode.LIST) {
-                            "Switch to grid view"
-                        } else {
-                            "Switch to list view"
-                        }
-                    }
-                ) {
-                    Icon(
-                        painter = painterResource(
-                            if (uiState.viewMode == FileViewMode.LIST) R.drawable.ic_grid else R.drawable.ic_list
-                        ),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-
-                IconButton(
-                    onClick = onToggleSelectionMode,
-                    modifier = Modifier.semantics { contentDescription = "Toggle multi-select" }
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_select_all),
-                        contentDescription = null,
-                        tint = if (uiState.selectionMode) colors.accent else MaterialTheme.colorScheme.onBackground
-                    )
-                }
             }
 
-            AnimatedVisibility(visible = uiState.isSearchActive) {
+            AnimatedVisibility(visible = uiState.isSearchActive && !uiState.selectionMode) {
                 OutlinedTextField(
                     value = uiState.searchQuery,
                     onValueChange = onSearchQueryChange,
@@ -311,41 +367,6 @@ fun FilesScreen(
                         .padding(horizontal = 20.dp)
                         .padding(bottom = 10.dp)
                 )
-            }
-
-            AnimatedVisibility(visible = uiState.selectionMode) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .padding(bottom = 8.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.surfaceSoft,
-                    border = BorderStroke(1.dp, colors.subtleDivider)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "${uiState.selectedItems.size} selected",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.heroCardContent,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = onSelectAllVisible) {
-                            Text("Select all")
-                        }
-                        TextButton(onClick = onDeselectAll) {
-                            Text("Deselect all")
-                        }
-                        TextButton(onClick = onClearSelection) {
-                            Text("Done")
-                        }
-                    }
-                }
             }
 
             AnimatedVisibility(visible = uiState.statusBanner != null) {
@@ -383,8 +404,8 @@ fun FilesScreen(
                 targetState = uiState.viewMode,
                 transitionSpec = {
                     val ms = if (reduceMotion) 0 else 180
-                    fadeIn(animationSpec = androidx.compose.animation.core.tween(ms)) togetherWith
-                        fadeOut(animationSpec = androidx.compose.animation.core.tween(ms))
+                    fadeIn(animationSpec = tween(ms)) togetherWith
+                        fadeOut(animationSpec = tween(ms))
                 },
                 label = "filesViewModeTransition",
                 modifier = Modifier.weight(1f)
@@ -403,7 +424,7 @@ fun FilesScreen(
                                 onRequestAudioPermission = onRequestAudioPermission,
                                 onOpenAppSettings = onOpenAppSettings,
                                 onAddSafFolder = onAddSafFolder,
-                                onRemoveSafFolder = onRemoveSafFolder,
+                                onManageFolders = { showManageFoldersSheet = true },
                                 onSelectCategory = onSelectCategory,
                                 onOpenSafFolderRoot = onOpenSafFolderRoot,
                                 onNavigateBreadcrumb = onNavigateBreadcrumb,
@@ -481,7 +502,7 @@ fun FilesScreen(
                                 onRequestAudioPermission = onRequestAudioPermission,
                                 onOpenAppSettings = onOpenAppSettings,
                                 onAddSafFolder = onAddSafFolder,
-                                onRemoveSafFolder = onRemoveSafFolder,
+                                onManageFolders = { showManageFoldersSheet = true },
                                 onSelectCategory = onSelectCategory,
                                 onOpenSafFolderRoot = onOpenSafFolderRoot,
                                 onNavigateBreadcrumb = onNavigateBreadcrumb,
@@ -554,10 +575,11 @@ fun FilesScreen(
                 }
             }
         }
+        }
 
         // Multi-select bottom action bar resting cleanly above FloatingBottomNav
         AnimatedVisibility(
-            visible = showSelectionDock,
+            visible = showSelectionDock && !uiState.showAccessSetup,
             enter = slideInVertically { it / 2 } + fadeIn(),
             exit = slideOutVertically { it / 2 } + fadeOut(),
             modifier = Modifier
@@ -573,46 +595,71 @@ fun FilesScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 6.dp)
+                    ) {
                         Text(
                             text = "${uiState.selectedItems.size} selected",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.heroCardContent
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.heroCardContent,
+                            maxLines = 1
                         )
                         Text(
                             text = FormatUtils.formatBytes(uiState.selectedTotalBytes),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.heroCardMuted
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.heroCardMuted,
+                            maxLines = 1
                         )
                     }
-                    OutlinedButton(
-                        onClick = { onKeepFiles(uiState.selectedItems) },
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("Keep")
-                    }
-                    OutlinedButton(
-                        onClick = { onShareFiles(uiState.selectedItems) },
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("Share")
-                    }
-                    Button(
-                        onClick = { pendingConfirmDelete = uiState.selectedItems },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.deleteColor,
-                            contentColor = colors.deleteOnFill
-                        )
-                    ) {
-                        Text("Delete")
-                    }
+                    SelectionActionItem(
+                        iconRes = R.drawable.ic_share,
+                        label = "Share",
+                        tint = colors.heroCardContent,
+                        enabled = uiState.selectedItems.isNotEmpty(),
+                        onClick = { onShareFiles(uiState.selectedItems) }
+                    )
+                    SelectionActionItem(
+                        iconRes = R.drawable.ic_check,
+                        label = "Keep",
+                        tint = colors.keepColor,
+                        enabled = uiState.selectedItems.isNotEmpty(),
+                        onClick = { onKeepFiles(uiState.selectedItems) }
+                    )
+                    SelectionActionItem(
+                        iconRes = R.drawable.ic_trash,
+                        label = "Delete",
+                        tint = colors.deleteColor,
+                        enabled = uiState.canDeleteSelected,
+                        onClick = { pendingConfirmDelete = uiState.selectedItems }
+                    )
                 }
             }
+        }
+    }
+
+    if (showManageFoldersSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showManageFoldersSheet = false },
+            sheetState = sheetState,
+            containerColor = colors.heroCardBackground
+        ) {
+            ManageFoldersSheetContent(
+                folders = uiState.safFolders,
+                onAddFolder = onAddSafFolder,
+                onOpenFolder = { folder ->
+                    showManageFoldersSheet = false
+                    onOpenSafFolderRoot(folder)
+                },
+                onReconnectFolder = onAddSafFolder,
+                onRemoveFolder = onRemoveSafFolder
+            )
         }
     }
 
@@ -727,7 +774,7 @@ private fun FilesHeaderSection(
     onRequestAudioPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onAddSafFolder: () -> Unit,
-    onRemoveSafFolder: (String) -> Unit,
+    onManageFolders: () -> Unit,
     onSelectCategory: (FileCategory) -> Unit,
     onOpenSafFolderRoot: (SafFolder) -> Unit,
     onNavigateBreadcrumb: (Int) -> Unit,
@@ -852,13 +899,70 @@ private fun FilesHeaderSection(
             }
         }
 
+        // Revoked folder access notice (shows only affected folders)
+        if (uiState.hasRevokedFolders) {
+            val revokedNames = uiState.safFolders.filterNot { it.isAccessible }.joinToString(", ") { it.displayName }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = colors.surfaceSoft,
+                border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.6f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_warning),
+                        contentDescription = null,
+                        tint = colors.accentText,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Folder access removed",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.heroCardContent
+                        )
+                        Text(
+                            text = "Reconnect $revokedNames to resume browsing.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.heroCardMuted
+                        )
+                    }
+                    TextButton(onClick = onAddSafFolder) {
+                        Text("Reconnect")
+                    }
+                }
+            }
+        }
+
         // Connected SAF folders strip
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = "Accessible Folders",
-                style = MaterialTheme.typography.titleSmall,
-                color = colors.heroCardMuted
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Connected folders",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.heroCardMuted
+                )
+                if (uiState.safFolders.isNotEmpty()) {
+                    Text(
+                        text = "Manage",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.accentText,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onManageFolders)
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                }
+            }
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -869,40 +973,48 @@ private fun FilesHeaderSection(
                     val isActive = uiState.browserState.activeTreeUri == folder.treeUri
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = if (isActive) MaterialTheme.colorScheme.primary else colors.heroCardBackground,
+                        color = when {
+                            isActive -> MaterialTheme.colorScheme.primary
+                            else -> colors.heroCardBackground
+                        },
                         border = BorderStroke(
                             1.dp,
-                            if (isActive) MaterialTheme.colorScheme.primary else colors.subtleDivider
+                            when {
+                                isActive -> MaterialTheme.colorScheme.primary
+                                !folder.isAccessible -> colors.accent
+                                else -> colors.subtleDivider
+                            }
                         ),
-                        modifier = Modifier.clickable { onOpenSafFolderRoot(folder) }
+                        modifier = Modifier.clickable {
+                            if (folder.isAccessible) {
+                                onOpenSafFolderRoot(folder)
+                            } else {
+                                onManageFolders()
+                            }
+                        }
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                painter = painterResource(R.drawable.ic_folder),
+                                painter = painterResource(
+                                    if (folder.isAccessible) R.drawable.ic_folder else R.drawable.ic_warning
+                                ),
                                 contentDescription = null,
-                                tint = if (isActive) MaterialTheme.colorScheme.onPrimary else colors.heroCardContent,
+                                tint = when {
+                                    isActive -> MaterialTheme.colorScheme.onPrimary
+                                    !folder.isAccessible -> colors.accentText
+                                    else -> colors.heroCardContent
+                                },
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = folder.displayName,
+                                text = if (folder.isAccessible) folder.displayName else "${folder.displayName} (Reconnect)",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (isActive) MaterialTheme.colorScheme.onPrimary else colors.heroCardContent
                             )
-                            if (isActive) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_close),
-                                    contentDescription = "Remove folder access",
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier
-                                        .size(14.dp)
-                                        .clickable { onRemoveSafFolder(folder.treeUri) }
-                                )
-                            }
                         }
                     }
                 }
@@ -925,7 +1037,7 @@ private fun FilesHeaderSection(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (uiState.safFolders.isEmpty()) "Grant Folder Access" else "Add Folder",
+                                text = "Add Folder",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.heroCardContent
                             )
@@ -1192,6 +1304,16 @@ private fun FileListRow(
     onLongClick: () -> Unit
 ) {
     val colors = LocalSiftColors.current
+    val containerColor by animateColorAsState(
+        targetValue = if (isSelected) colors.surfaceSoft else colors.heroCardBackground,
+        animationSpec = tween(140),
+        label = "fileRowBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected) colors.accent else colors.subtleDivider,
+        animationSpec = tween(140),
+        label = "fileRowBorder"
+    )
 
     Surface(
         modifier = Modifier
@@ -1202,11 +1324,8 @@ private fun FileListRow(
                 onLongClick = onLongClick
             ),
         shape = RoundedCornerShape(14.dp),
-        color = if (isSelected) colors.surfaceSoft else colors.heroCardBackground,
-        border = BorderStroke(
-            1.dp,
-            if (isSelected) colors.accent else colors.subtleDivider
-        )
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor)
     ) {
         Row(
             modifier = Modifier
@@ -1612,4 +1731,244 @@ private fun buildMetaLine(item: DeviceFileItem): String {
     }
     val source = if (item.source == FileSource.SAF) "SAF" else item.folderName
     return "$ext - $size - $date - $source"
+}
+
+@Composable
+private fun FilesAccessSetupContent(
+    statusBanner: String?,
+    onAddFolders: () -> Unit,
+    onSkipToFiles: () -> Unit,
+    onDismissBanner: () -> Unit
+) {
+    val colors = LocalSiftColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 24.dp)
+            .padding(bottom = 112.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(colors.heroCardBackground)
+                .border(1.dp, colors.subtleDivider, RoundedCornerShape(18.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_folder),
+                contentDescription = null,
+                tint = colors.accentText,
+                modifier = Modifier.size(30.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(20.dp))
+        Text(
+            text = "Access your files",
+            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onBackground
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Choose the folders you want Sift to organize and review. Your files remain on your device.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.heroCardMuted,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+        )
+        if (statusBanner != null) {
+            Spacer(modifier = Modifier.height(16.dp))
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colors.heroCardBackground,
+                border = BorderStroke(1.dp, colors.subtleDivider)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = statusBanner,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.heroCardContent,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onDismissBanner) {
+                        Text("OK")
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(24.dp))
+        Button(
+            onClick = onAddFolders,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary
+            )
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_add_folder),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Add folders", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = "Android controls which folders can be accessed and restricts system-managed locations such as the storage root or Android/data.",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.heroCardMuted,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        TextButton(onClick = onSkipToFiles) {
+            Text("Continue without folders")
+        }
+    }
+}
+
+@Composable
+private fun SelectionActionItem(
+    iconRes: Int,
+    label: String,
+    tint: androidx.compose.ui.graphics.Color,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = LocalSiftColors.current
+    val resolvedTint = if (enabled) tint else colors.heroCardMuted.copy(alpha = 0.45f)
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = label,
+            tint = resolvedTint,
+            modifier = Modifier.size(20.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = resolvedTint
+        )
+    }
+}
+
+@Composable
+private fun ManageFoldersSheetContent(
+    folders: List<SafFolder>,
+    onAddFolder: () -> Unit,
+    onOpenFolder: (SafFolder) -> Unit,
+    onReconnectFolder: () -> Unit,
+    onRemoveFolder: (String) -> Unit
+) {
+    val colors = LocalSiftColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Connected folders",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = colors.heroCardContent
+                )
+                Text(
+                    text = "Disconnecting a folder never deletes your files.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.heroCardMuted
+                )
+            }
+            TextButton(onClick = onAddFolder) {
+                Text("Add folder")
+            }
+        }
+
+        if (folders.isEmpty()) {
+            Text(
+                text = "No folders connected yet.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.heroCardMuted
+            )
+        } else {
+            folders.forEach { folder ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceSoft,
+                    border = BorderStroke(
+                        1.dp,
+                        if (folder.isAccessible) colors.subtleDivider else colors.accent.copy(alpha = 0.6f)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = folder.isAccessible) { onOpenFolder(folder) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            painter = painterResource(
+                                if (folder.isAccessible) R.drawable.ic_folder else R.drawable.ic_warning
+                            ),
+                            contentDescription = null,
+                            tint = if (folder.isAccessible) colors.accentText else colors.deleteColor,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = folder.displayName,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.heroCardContent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (folder.isAccessible) "Connected" else "Access revoked",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (folder.isAccessible) colors.heroCardMuted else colors.deleteColor
+                            )
+                        }
+                        if (!folder.isAccessible) {
+                            TextButton(onClick = onReconnectFolder) {
+                                Text("Reconnect")
+                            }
+                        }
+                        TextButton(onClick = { onRemoveFolder(folder.treeUri) }) {
+                            Text("Remove", color = colors.heroCardMuted)
+                        }
+                    }
+                }
+            }
+        }
+
+        Text(
+            text = "Android controls which folders can be accessed and restricts protected system folders such as the storage root or Android/data.",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.heroCardMuted
+        )
+    }
 }

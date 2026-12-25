@@ -308,6 +308,12 @@ fun SiftNavHost(
             }
 
             composable(SiftRoutes.FILES) {
+                val safMessage by mainViewModel.safMessage.collectAsStateWithLifecycle()
+                androidx.compose.runtime.LaunchedEffect(safMessage) {
+                    val msg = safMessage ?: return@LaunchedEffect
+                    filesViewModel.postStatus(msg)
+                    mainViewModel.consumeSafMessage()
+                }
                 FilesScreen(
                     uiState = filesState,
                     audioPermissionState = audioPermissionState,
@@ -315,7 +321,10 @@ fun SiftNavHost(
                     onRequestAudioPermission = onRequestAudioPermission,
                     onOpenAppSettings = onOpenAppSettings,
                     onAddSafFolder = onAddSafFolder,
-                    onRemoveSafFolder = mainViewModel::removeSafFolder,
+                    onRemoveSafFolder = { treeUri ->
+                        filesViewModel.onFolderRemoved(treeUri)
+                        mainViewModel.removeSafFolder(treeUri)
+                    },
                     onRefresh = {
                         mainViewModel.refreshGallery()
                         filesViewModel.refresh()
@@ -328,8 +337,7 @@ fun SiftNavHost(
                     onToggleSelectionMode = filesViewModel::toggleSelectionMode,
                     onStartSelectionWith = filesViewModel::startSelectionWith,
                     onToggleFileSelected = filesViewModel::toggleFileSelected,
-                    onSelectAllVisible = filesViewModel::selectAllVisible,
-                    onDeselectAll = filesViewModel::deselectAll,
+                    onToggleSelectAllVisible = filesViewModel::toggleSelectAllVisible,
                     onClearSelection = filesViewModel::clearSelection,
                     onOpenSafFolderRoot = filesViewModel::openSafFolderRoot,
                     onOpenSubfolder = filesViewModel::openSubfolder,
@@ -373,6 +381,7 @@ fun SiftNavHost(
                         }
                     },
                     onSwipeFiles = navigateToScope,
+                    onDismissAccessSetup = filesViewModel::dismissAccessSetup,
                     onDismissBanner = filesViewModel::consumeStatus
                 )
             }
