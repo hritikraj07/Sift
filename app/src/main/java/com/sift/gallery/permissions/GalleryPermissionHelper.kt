@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.sift.gallery.domain.model.PermissionAccessState
@@ -30,6 +31,26 @@ object GalleryPermissionHelper {
             Manifest.permission.READ_MEDIA_AUDIO
         )
         else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+
+    fun hasAllFilesAccess(context: Context): Boolean = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> Environment.isExternalStorageManager()
+        else -> isGranted(context, Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+
+    fun openAllFilesAccessSettings(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val appIntent = Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.fromParts("package", context.packageName, null)
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val fallbackIntent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(appIntent) }
+                .onFailure { runCatching { context.startActivity(fallbackIntent) } }
+        } else {
+            openAppSettings(context)
+        }
     }
 
     fun checkAccessState(context: Context, requestedOnce: Boolean): PermissionAccessState {

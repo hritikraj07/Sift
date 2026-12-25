@@ -139,6 +139,22 @@ interface SiftDao {
     @Query("DELETE FROM kept_files WHERE fileKey IN (:keys)")
     suspend fun removeKeptFiles(keys: List<String>)
 
+    // Pending file deletions (queue-first, never immediate permanent delete)
+    @Query("SELECT * FROM pending_file_deletions ORDER BY decidedAtMs DESC")
+    fun observePendingFileDeletions(): Flow<List<PendingFileDeleteEntity>>
+
+    @Query("SELECT * FROM pending_file_deletions")
+    suspend fun getPendingFileDeletionsOnce(): List<PendingFileDeleteEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPendingFileDeletions(items: List<PendingFileDeleteEntity>)
+
+    @Query("DELETE FROM pending_file_deletions WHERE fileKey IN (:keys)")
+    suspend fun deletePendingFilesByKeys(keys: List<String>)
+
+    @Query("DELETE FROM pending_file_deletions")
+    suspend fun clearPendingFileDeletions()
+
     // Duplicate hash cache
     @Query("SELECT * FROM media_hash_cache")
     suspend fun getAllCachedHashes(): List<MediaHashCacheEntity>

@@ -7,6 +7,7 @@ import com.sift.gallery.data.SettingsDataStore
 import com.sift.gallery.database.ActionLogEntity
 import com.sift.gallery.database.KeptFileEntity
 import com.sift.gallery.database.MediaDecisionEntity
+import com.sift.gallery.database.PendingFileDeleteEntity
 import com.sift.gallery.database.SafFolderEntity
 import com.sift.gallery.database.SiftDao
 import com.sift.gallery.database.SortingSessionEntity
@@ -16,12 +17,14 @@ import com.sift.gallery.domain.model.DeviceFileItem
 import com.sift.gallery.domain.model.DuplicateGroup
 import com.sift.gallery.domain.model.DuplicateScanProgress
 import com.sift.gallery.domain.model.DuplicateSensitivity
+import com.sift.gallery.domain.model.FileSource
 import com.sift.gallery.domain.model.MediaAlbum
 import com.sift.gallery.domain.model.MediaFilterMode
 import com.sift.gallery.domain.model.MediaItem
 import com.sift.gallery.domain.model.MediaMetadataDetail
 import com.sift.gallery.domain.model.MonthlyActivitySummary
 import com.sift.gallery.domain.model.PendingDeleteItem
+import com.sift.gallery.domain.model.PendingFileDeleteItem
 import com.sift.gallery.domain.model.PermissionAccessState
 import com.sift.gallery.domain.model.SafFolder
 import com.sift.gallery.domain.model.SessionSummary
@@ -97,6 +100,25 @@ class SiftRepository(
     }
 
     val keptFileKeysFlow: Flow<Set<String>> = dao.observeKeptFileKeys().map { it.toSet() }
+
+    val pendingFileDeletionsFlow: Flow<List<PendingFileDeleteItem>> =
+        dao.observePendingFileDeletions().map { list ->
+            list.map {
+                PendingFileDeleteItem(
+                    fileKey = it.fileKey,
+                    uri = it.uri,
+                    displayName = it.displayName,
+                    mimeType = it.mimeType,
+                    extension = it.extension,
+                    sizeBytes = it.sizeBytes,
+                    folderName = it.folderName,
+                    source = runCatching { FileSource.valueOf(it.source) }.getOrDefault(FileSource.MEDIASTORE),
+                    mediaStoreId = it.mediaStoreId,
+                    treeUri = it.treeUri,
+                    decidedAtMs = it.decidedAtMs
+                )
+            }
+        }
 
     val pendingDeletionsFlow: Flow<List<PendingDeleteItem>> = dao.observePendingDeletions().map { list ->
         list.map {
@@ -264,8 +286,69 @@ class SiftRepository(
         }
     }
 
+    fun hasAllFilesAccess(): Boolean = GalleryPermissionHelper.hasAllFilesAccess(context)
+
     suspend fun deleteSafFiles(items: List<DeviceFileItem>): SafDeleteBatchResult =
         filesDataSource.deleteSafFiles(items)
+
+    suspend fun deleteFilesystemFiles(items: List<DeviceFileItem>): SafDeleteBatchResult =
+        filesDataSource.deleteFilesystemFiles(items)
+
+    suspend fun queueFilesForDeletion(items: List<DeviceFileItem>) = withContext(Dispatchers.IO) {
+        if (items.isEmpty()) return@withContext
+        val now = System.currentTimeMillis()
+        dao.upsertPendingFileDeletions(
+            items.map {
+                PendingFileDeleteEntity(
+                    fileKey = it.id,
+                    uri = it.uri,
+                    displayName = it.name,
+                    mimeType = it.mimeType,
+                    extension = it.extension,
+                    sizeBytes = it.sizeBytes,
+                    folderName = it.folderName,
+                    source = it.source.name,
+                    mediaStoreId = it.mediaStoreId,
+                    treeUri = it.treeUri,
+                    decidedAtMs = now
+                )
+            }
+        )
+    }
+
+    suspend fun removePendingFileDeletions(fileKeys: List<String>) = withContext(Dispatchers.IO) {
+        if (fileKeys.isEmpty()) return@withContext
+        dao.deletePendingFilesByKeys(fileKeys)
+    }
+
+    suspend fun clearPendingFileDeletions() = withContext(Dispatchers.IO) {
+        dao.clearPendingFileDeletions()
+    }
+
+    suspend fun pruneMissingPendingFileDeletions() = withContext(Dispatchers.IO) {
+        val pending = dao.getPendingFileDeletionsOnce()
+        if (pending.isEmpty()) return@withContext
+        val goneKeys = pending.mapNotNull { row ->
+            val src = runCatching { FileSource.valueOf(row.source) }.getOrDefault(FileSource.MEDIASTORE)
+            val model = PendingFileDeleteItem(
+                fileKey = row.fileKey,
+                uri = row.uri,
+                displayName = row.displayName,
+                mimeType = row.mimeType,
+                extension = row.extension,
+                sizeBytes = row.sizeBytes,
+                folderName = row.folderName,
+                source = src,
+                mediaStoreId = row.mediaStoreId,
+                treeUri = row.treeUri,
+                decidedAtMs = row.decidedAtMs
+            ).toDeviceFileItem()
+            if (!filesDataSource.fileExists(model)) row.fileKey else null
+        }
+        if (goneKeys.isNotEmpty()) {
+            dao.deletePendingFilesByKeys(goneKeys)
+        }
+    }
 
     suspend fun prepareFileMediaStoreDeletePlan(
         items: List<DeviceFileItem>,

@@ -14,9 +14,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ActionLogEntity::class,
         SafFolderEntity::class,
         KeptFileEntity::class,
+        PendingFileDeleteEntity::class,
         MediaHashCacheEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class SiftDatabase : RoomDatabase() {
@@ -68,6 +69,29 @@ abstract class SiftDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `pending_file_deletions` (
+                        `fileKey` TEXT NOT NULL,
+                        `uri` TEXT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `extension` TEXT NOT NULL,
+                        `sizeBytes` INTEGER NOT NULL,
+                        `folderName` TEXT NOT NULL,
+                        `source` TEXT NOT NULL,
+                        `mediaStoreId` INTEGER,
+                        `treeUri` TEXT,
+                        `decidedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`fileKey`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): SiftDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -75,7 +99,7 @@ abstract class SiftDatabase : RoomDatabase() {
                     SiftDatabase::class.java,
                     "sift_gallery.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

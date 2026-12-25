@@ -6,6 +6,7 @@ import com.sift.gallery.domain.model.DuplicateSensitivity
 import com.sift.gallery.domain.model.FileCategory
 import com.sift.gallery.domain.model.FileSource
 import com.sift.gallery.domain.model.MediaItem
+import com.sift.gallery.domain.model.PendingFileDeleteItem
 import com.sift.gallery.domain.model.SortScope
 import com.sift.gallery.domain.model.StorageOverview
 import com.sift.gallery.domain.model.SwipeItemKind
@@ -205,5 +206,30 @@ class SiftUnitTests {
 
         val stats = ActivityStats(photosReviewed = 14, videosReviewed = 3)
         assertEquals(17, stats.totalReviewed)
+    }
+
+    @Test
+    fun pendingFileDeleteItem_roundTripsToDeviceFileItem() {
+        val pending = PendingFileDeleteItem(
+            fileKey = "path:/storage/emulated/0/Documents/report.pdf",
+            uri = "file:///storage/emulated/0/Documents/report.pdf",
+            displayName = "report.pdf",
+            mimeType = "application/pdf",
+            extension = "pdf",
+            sizeBytes = 204_800L,
+            folderName = "Documents",
+            source = FileSource.FILESYSTEM,
+            mediaStoreId = null,
+            treeUri = null,
+            decidedAtMs = 1_700_000_500_000L
+        )
+        val item = pending.toDeviceFileItem()
+        assertEquals(pending.fileKey, item.id)
+        assertEquals(FileSource.FILESYSTEM, item.source)
+        assertEquals("report.pdf", item.name)
+        assertEquals(204_800L, item.sizeBytes)
+        assertEquals("Documents", item.folderName)
+        assertTrue(item.canDelete)
+        assertEquals(SwipeItemKind.PDF, item.toSwipeItem().kind)
     }
 }

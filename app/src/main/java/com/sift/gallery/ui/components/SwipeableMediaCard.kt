@@ -218,20 +218,9 @@ fun SwipeableMediaDeck(
     fun animateAndCommit(decision: SortDecision) {
         if (isCommitting[0]) return
         isCommitting[0] = true
-        val item = latestItem.value
 
-        // For file deletions, never fly away and pretend the file is gone before Android confirms.
-        if (decision == SortDecision.DELETE && item.isFileMode) {
-            isVideoActive = false
-            isCommitting[0] = false
-            latestDecision.value(decision)
-            scope.launch {
-                offsetX.animateTo(0f, tween(durationMillis = 160))
-                offsetY.animateTo(0f, tween(durationMillis = 160))
-            }
-            return
-        }
-
+        // Both media and files use the same safe queue-first workflow:
+        // swiping left animates away and queues for review; nothing is deleted immediately.
         isVideoActive = false
         scope.launch {
             val targetX = if (decision == SortDecision.KEEP) exitDistancePx else -exitDistancePx

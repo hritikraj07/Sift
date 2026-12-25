@@ -115,6 +115,7 @@ class SortViewModel(
             undoStack.clear()
 
             if (scope.isFileScope) {
+                val queuedKeys = repository.pendingFileDeletionsFlow.first().mapTo(HashSet()) { it.fileKey }
                 val files = when (scope) {
                     is SortScope.FilesFolder -> {
                         val allDirect = repository.listSafDirectory(
@@ -126,7 +127,7 @@ class SortViewModel(
                         else repository.filterFilesForScope(repository.deviceFiles.value, scope)
                     }
                     else -> repository.filterFilesForScope(repository.deviceFiles.value, scope)
-                }
+                }.filterNot { it.id in queuedKeys }
                 val items = files.map { it.toSwipeItem() }
                 _uiState.value = SortUiState(
                     scope = scope,
@@ -135,7 +136,7 @@ class SortViewModel(
                     sessionReviewedCount = 0,
                     canUndo = false,
                     isLoading = false,
-                    isDeckComplete = false
+                    isDeckComplete = items.isEmpty()
                 )
                 return@launch
             }
@@ -184,18 +185,19 @@ class SortViewModel(
         val item = state.currentItem ?: return
 
         if (item.isFileMode) {
+            val file = item.fileItem ?: return
             if (decision == SortDecision.KEEP) {
-                val file = item.fileItem ?: return
                 viewModelScope.launch {
+                    repository.removePendingFileDeletions(listOf(file.id))
                     repository.keepFiles(listOf(file))
                 }
                 advanceAfterDecision(item, SortDecision.KEEP)
             } else {
-                // Ask explicit confirmation before deleting any file; do NOT advance until confirmed!
-                _uiState.value = state.copy(
-                    pendingFileDelete = item,
-                    snapBackNonce = state.snapBackNonce + 1
-                )
+                // Safe queue-first behavior: swipe left NEVER immediately deletes a file.
+                viewModelScope.launch {
+                    repository.queueFilesForDeletion(listOf(file))
+                }
+                advanceAfterDecision(item, SortDecision.DELETE)
             }
             return
         }
@@ -255,36 +257,31 @@ class SortViewModel(
         val nextReviewed = (state.sessionReviewedCount + 1).coerceAtMost(state.queue.size)
         bannerTokenCounter++
 
-        if (decision == SortDecision.KEEP) {
-            undoStack.addLast(
-                UndoEntry(
-                    itemId = item.id,
-                    mediaId = null,
-                    previousIndex = state.currentIndex,
-                    decision = decision
-                )
+        undoStack.addLast(
+            UndoEntry(
+                itemId = item.id,
+                mediaId = null,
+                previousIndex = state.currentIndex,
+                decision = decision
             )
-        }
+        )
+        if (undoStack.size > 50) undoStack.removeFirst()
 
         _uiState.value = state.copy(
             currentIndex = nextIndex,
             sessionReviewedCount = nextReviewed,
             sessionKeptCount = state.sessionKeptCount + if (decision == SortDecision.KEEP) 1 else 0,
             sessionDeletedCount = state.sessionDeletedCount + if (decision == SortDecision.DELETE) 1 else 0,
-            canUndo = decision == SortDecision.KEEP || undoStack.isNotEmpty(),
+            canUndo = true,
             isDeckComplete = isComplete,
             pendingFileDelete = null,
             videoPositionMsById = state.videoPositionMsById - item.id,
-            lastUndoBanner = if (decision == SortDecision.KEEP) {
-                UndoBannerState(
-                    itemId = item.id,
-                    displayName = item.displayName,
-                    decision = decision,
-                    token = bannerTokenCounter
-                )
-            } else {
-                null
-            }
+            lastUndoBanner = UndoBannerState(
+                itemId = item.id,
+                displayName = item.displayName,
+                decision = decision,
+                token = bannerTokenCounter
+            )
         )
     }
 
@@ -352,12 +349,31 @@ class SortViewModel(
         if (state.scope.isFileScope) {
             val entry = undoStack.removeLastOrNull() ?: return
             val restoreIndex = entry.previousIndex.coerceIn(0, state.queue.size)
-            val restoredId = state.queue.getOrNull(restoreIndex)?.id ?: entry.itemId
+            val restoredItem = state.queue.getOrNull(restoreIndex)
+            val restoredId = restoredItem?.id ?: entry.itemId
+            if (entry.decision == SortDecision.DELETE) {
+                restoredItem?.fileItem?.let { f ->
+                    viewModelScope.launch {
+                        repository.removePendingFileDeletions(listOf(f.id))
+                    }
+                }
+            }
+            val nextKept = if (entry.decision == SortDecision.KEEP) {
+                (state.sessionKeptCount - 1).coerceAtLeast(0)
+            } else {
+                state.sessionKeptCount
+            }
+            val nextDeleted = if (entry.decision == SortDecision.DELETE) {
+                (state.sessionDeletedCount - 1).coerceAtLeast(0)
+            } else {
+                state.sessionDeletedCount
+            }
             undoEntranceTokenCounter++
             _uiState.value = state.copy(
                 currentIndex = restoreIndex,
                 sessionReviewedCount = (state.sessionReviewedCount - 1).coerceAtLeast(0),
-                sessionKeptCount = (state.sessionKeptCount - 1).coerceAtLeast(0),
+                sessionKeptCount = nextKept,
+                sessionDeletedCount = nextDeleted,
                 canUndo = undoStack.isNotEmpty(),
                 isDeckComplete = false,
                 lastUndoBanner = null,

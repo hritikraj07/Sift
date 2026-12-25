@@ -84,9 +84,26 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            val openDeviceFile = remember(context, filesViewModel) {
+            val resolveShareableUri = remember(context) {
                 { item: DeviceFileItem ->
-                    val targetUri = runCatching { item.uri.toUri() }.getOrNull()
+                    val raw = runCatching { item.uri.toUri() }.getOrNull()
+                    if (raw != null && raw.scheme == "file" && !raw.path.isNullOrBlank()) {
+                        runCatching {
+                            androidx.core.content.FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                java.io.File(raw.path!!)
+                            )
+                        }.getOrNull() ?: raw
+                    } else {
+                        raw
+                    }
+                }
+            }
+
+            val openDeviceFile = remember(context, filesViewModel, resolveShareableUri) {
+                { item: DeviceFileItem ->
+                    val targetUri = resolveShareableUri(item)
                     if (targetUri == null) {
                         filesViewModel.postStatus("Could not resolve file location.")
                     } else {
@@ -106,9 +123,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            val shareDeviceFiles = remember(context, filesViewModel) {
+            val shareDeviceFiles = remember(context, filesViewModel, resolveShareableUri) {
                 { items: List<DeviceFileItem> ->
-                    val uris = ArrayList(items.mapNotNull { runCatching { it.uri.toUri() }.getOrNull() })
+                    val uris = ArrayList(items.mapNotNull { resolveShareableUri(it) })
                     if (uris.isEmpty()) {
                         filesViewModel.postStatus("No valid files selected to share.")
                     } else {
@@ -155,6 +172,9 @@ class MainActivity : ComponentActivity() {
                     },
                     onRequestAudioPermission = {
                         audioPermissionLauncher.launch(GalleryPermissionHelper.audioPermissionToRequest())
+                    },
+                    onRequestAllFilesAccess = {
+                        GalleryPermissionHelper.openAllFilesAccessSettings(this)
                     },
                     onAddSafFolder = {
                         safTreeLauncher.launch(null)

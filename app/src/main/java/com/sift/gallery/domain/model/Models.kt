@@ -256,7 +256,8 @@ enum class FileViewMode {
 
 enum class FileSource {
     MEDIASTORE,
-    SAF
+    SAF,
+    FILESYSTEM
 }
 
 data class DeviceFileItem(
@@ -277,6 +278,36 @@ data class DeviceFileItem(
     val canDelete: Boolean = true,
     val isKept: Boolean = false
 )
+
+data class PendingFileDeleteItem(
+    val fileKey: String,
+    val uri: String,
+    val displayName: String,
+    val mimeType: String,
+    val extension: String,
+    val sizeBytes: Long,
+    val folderName: String,
+    val source: FileSource,
+    val mediaStoreId: Long? = null,
+    val treeUri: String? = null,
+    val decidedAtMs: Long = 0L
+) {
+    fun toDeviceFileItem(): DeviceFileItem = DeviceFileItem(
+        id = fileKey,
+        mediaStoreId = mediaStoreId,
+        uri = uri,
+        treeUri = treeUri,
+        name = displayName,
+        mimeType = mimeType,
+        extension = extension,
+        sizeBytes = sizeBytes,
+        lastModifiedMs = decidedAtMs,
+        folderName = folderName,
+        relativePath = folderName,
+        category = FileCategory.OTHER,
+        source = source
+    )
+}
 
 data class SafFolder(
     val treeUri: String,

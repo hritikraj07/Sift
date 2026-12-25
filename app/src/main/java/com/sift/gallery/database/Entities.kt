@@ -76,6 +76,21 @@ data class KeptFileEntity(
     val keptAtMs: Long
 )
 
+@Entity(tableName = "pending_file_deletions")
+data class PendingFileDeleteEntity(
+    @PrimaryKey val fileKey: String,
+    val uri: String,
+    val displayName: String,
+    val mimeType: String,
+    val extension: String,
+    val sizeBytes: Long,
+    val folderName: String,
+    val source: String,
+    val mediaStoreId: Long?,
+    val treeUri: String?,
+    val decidedAtMs: Long
+)
+
 @Entity(tableName = "media_hash_cache")
 data class MediaHashCacheEntity(
     @PrimaryKey val mediaId: Long,

@@ -39,7 +39,6 @@ import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -99,8 +98,12 @@ import com.sift.gallery.viewmodel.FilesUiState
 fun FilesScreen(
     uiState: FilesUiState,
     audioPermissionState: PermissionAccessState,
+    allFilesAccessGranted: Boolean,
+    pendingFileDeleteCount: Int,
     storageOverview: StorageOverview,
     onRequestAudioPermission: () -> Unit,
+    onRequestAllFilesAccess: () -> Unit,
+    onOpenReviewDeletions: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onAddSafFolder: () -> Unit,
     onRemoveSafFolder: (String) -> Unit,
@@ -132,7 +135,6 @@ fun FilesScreen(
     val colors = LocalSiftColors.current
     val reduceMotion = LocalReduceMotion.current
     var sortMenuExpanded by remember { mutableStateOf(false) }
-    var pendingConfirmDelete by remember { mutableStateOf<List<DeviceFileItem>?>(null) }
     var showManageFoldersSheet by remember { mutableStateOf(false) }
 
     val activeItems = if (uiState.isBrowsingFolder) {
@@ -162,6 +164,8 @@ fun FilesScreen(
     val showSelectionDock = uiState.selectedItems.isNotEmpty()
     val listBottomPad = if (showSelectionDock) 178.dp else 112.dp
 
+    val showAccessSetup = uiState.showAccessSetup && !allFilesAccessGranted
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -169,10 +173,11 @@ fun FilesScreen(
             .statusBarsPadding()
             .imePadding()
     ) {
-        if (uiState.showAccessSetup) {
+        if (showAccessSetup) {
             FilesAccessSetupContent(
                 statusBanner = uiState.statusBanner,
-                onAddFolders = onAddSafFolder,
+                onAllowAllFilesAccess = onRequestAllFilesAccess,
+                onAddFoldersManually = onAddSafFolder,
                 onSkipToFiles = onDismissAccessSetup,
                 onDismissBanner = onDismissBanner
             )
@@ -369,6 +374,46 @@ fun FilesScreen(
                 )
             }
 
+            AnimatedVisibility(visible = pendingFileDeleteCount > 0 && !uiState.selectionMode) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 8.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onOpenReviewDeletions),
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceSoft,
+                    border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.6f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_trash),
+                            contentDescription = null,
+                            tint = colors.deleteColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "${FormatUtils.formatCount(pendingFileDeleteCount, "file")} queued for deletion",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.heroCardContent,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "Review",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.accentText
+                        )
+                    }
+                }
+            }
+
             AnimatedVisibility(visible = uiState.statusBanner != null) {
                 uiState.statusBanner?.let { banner ->
                     Surface(
@@ -420,8 +465,10 @@ fun FilesScreen(
                             FilesHeaderSection(
                                 uiState = uiState,
                                 audioPermissionState = audioPermissionState,
+                                allFilesAccessGranted = allFilesAccessGranted,
                                 storageOverview = storageOverview,
                                 onRequestAudioPermission = onRequestAudioPermission,
+                                onRequestAllFilesAccess = onRequestAllFilesAccess,
                                 onOpenAppSettings = onOpenAppSettings,
                                 onAddSafFolder = onAddSafFolder,
                                 onManageFolders = { showManageFoldersSheet = true },
@@ -498,8 +545,10 @@ fun FilesScreen(
                             FilesHeaderSection(
                                 uiState = uiState,
                                 audioPermissionState = audioPermissionState,
+                                allFilesAccessGranted = allFilesAccessGranted,
                                 storageOverview = storageOverview,
                                 onRequestAudioPermission = onRequestAudioPermission,
+                                onRequestAllFilesAccess = onRequestAllFilesAccess,
                                 onOpenAppSettings = onOpenAppSettings,
                                 onAddSafFolder = onAddSafFolder,
                                 onManageFolders = { showManageFoldersSheet = true },
@@ -579,7 +628,7 @@ fun FilesScreen(
 
         // Multi-select bottom action bar resting cleanly above FloatingBottomNav
         AnimatedVisibility(
-            visible = showSelectionDock && !uiState.showAccessSetup,
+            visible = showSelectionDock && !showAccessSetup,
             enter = slideInVertically { it / 2 } + fadeIn(),
             exit = slideOutVertically { it / 2 } + fadeOut(),
             modifier = Modifier
@@ -636,7 +685,7 @@ fun FilesScreen(
                         label = "Delete",
                         tint = colors.deleteColor,
                         enabled = uiState.canDeleteSelected,
-                        onClick = { pendingConfirmDelete = uiState.selectedItems }
+                        onClick = { onDeleteFiles(uiState.selectedItems) }
                     )
                 }
             }
@@ -687,82 +736,10 @@ fun FilesScreen(
                 },
                 onDelete = {
                     onDismissFileDetails()
-                    pendingConfirmDelete = listOf(item)
+                    onDeleteFiles(listOf(item))
                 }
             )
         }
-    }
-
-    // Explicit deletion confirmation dialog
-    pendingConfirmDelete?.let { targets ->
-        val totalBytes = targets.sumOf { it.sizeBytes }
-        val hasSaf = targets.any { it.source == FileSource.SAF }
-        val hasMediaStore = targets.any { it.source == FileSource.MEDIASTORE }
-        val detailNote = buildString {
-            append("Remove ${targets.size} file")
-            if (targets.size != 1) append("s")
-            append(" (${FormatUtils.formatBytes(totalBytes)})?")
-            if (hasSaf && hasMediaStore) {
-                append("\n\nFolder files granted via SAF will be deleted immediately, and Android will ask before removing shared media items.")
-            } else if (hasSaf) {
-                append("\n\nFiles inside your connected SAF folder will be permanently deleted.")
-            } else {
-                append("\n\nAndroid will display a system confirmation before removing shared files.")
-            }
-        }
-        AlertDialog(
-            onDismissRequest = { pendingConfirmDelete = null },
-            title = {
-                Text(
-                    text = if (targets.size == 1) "Delete ${targets.first().name}?" else "Delete ${targets.size} files?",
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = detailNote,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    targets.take(3).forEach { file ->
-                        Text(
-                            text = "${file.name} (${FormatUtils.formatBytes(file.sizeBytes)})",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.heroCardMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (targets.size > 3) {
-                        Text(
-                            text = "+ ${targets.size - 3} more",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.heroCardMuted
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        pendingConfirmDelete = null
-                        onDeleteFiles(targets)
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.deleteColor,
-                        contentColor = colors.deleteOnFill
-                    )
-                ) {
-                    Text("Delete")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingConfirmDelete = null }) {
-                    Text("Cancel")
-                }
-            }
-        )
     }
 }
 
@@ -770,8 +747,10 @@ fun FilesScreen(
 private fun FilesHeaderSection(
     uiState: FilesUiState,
     audioPermissionState: PermissionAccessState,
+    allFilesAccessGranted: Boolean,
     storageOverview: StorageOverview,
     onRequestAudioPermission: () -> Unit,
+    onRequestAllFilesAccess: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onAddSafFolder: () -> Unit,
     onManageFolders: () -> Unit,
@@ -821,18 +800,14 @@ private fun FilesHeaderSection(
                                 color = colors.heroCardMuted
                             )
                         }
-                        OutlinedButton(
-                            onClick = onAddSafFolder,
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_add_folder),
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Add Folder", style = MaterialTheme.typography.labelMedium)
+                        if (!allFilesAccessGranted) {
+                            OutlinedButton(
+                                onClick = onRequestAllFilesAccess,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("Allow access", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
                     LinearProgressIndicator(
@@ -939,7 +914,8 @@ private fun FilesHeaderSection(
             }
         }
 
-        // Connected SAF folders strip
+        // Connected SAF folders strip (shown when folders are connected or manual access is active)
+        if (uiState.safFolders.isNotEmpty() || !allFilesAccessGranted) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1045,6 +1021,7 @@ private fun FilesHeaderSection(
                     }
                 }
             }
+        }
         }
 
         if (uiState.isBrowsingFolder) {
@@ -1736,7 +1713,8 @@ private fun buildMetaLine(item: DeviceFileItem): String {
 @Composable
 private fun FilesAccessSetupContent(
     statusBanner: String?,
-    onAddFolders: () -> Unit,
+    onAllowAllFilesAccess: () -> Unit,
+    onAddFoldersManually: () -> Unit,
     onSkipToFiles: () -> Unit,
     onDismissBanner: () -> Unit
 ) {
@@ -1758,7 +1736,7 @@ private fun FilesAccessSetupContent(
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                painter = painterResource(R.drawable.ic_folder),
+                painter = painterResource(R.drawable.ic_nav_files),
                 contentDescription = null,
                 tint = colors.accentText,
                 modifier = Modifier.size(30.dp)
@@ -1772,7 +1750,7 @@ private fun FilesAccessSetupContent(
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Choose the folders you want Sift to organize and review. Your files remain on your device.",
+            text = "Allow one-time file access so Sift can automatically find and organize your PDFs, documents, downloads, audio, and archives. Everything stays on your device.",
             style = MaterialTheme.typography.bodyMedium,
             color = colors.heroCardMuted,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -1804,7 +1782,7 @@ private fun FilesAccessSetupContent(
         }
         Spacer(modifier = Modifier.height(24.dp))
         Button(
-            onClick = onAddFolders,
+            onClick = onAllowAllFilesAccess,
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
@@ -1814,24 +1792,26 @@ private fun FilesAccessSetupContent(
                 contentColor = MaterialTheme.colorScheme.onPrimary
             )
         ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_add_folder),
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
+            Text(
+                "Allow file access",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
             )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text("Add folders", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
         }
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = "Android controls which folders can be accessed and restricts system-managed locations such as the storage root or Android/data.",
+            text = "Android still protects app-private directories such as Android/data and Android/obb.",
             style = MaterialTheme.typography.bodySmall,
             color = colors.heroCardMuted,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center
         )
         Spacer(modifier = Modifier.height(8.dp))
-        TextButton(onClick = onSkipToFiles) {
-            Text("Continue without folders")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = onAddFoldersManually) {
+                Text("Choose a folder")
+            }
+            TextButton(onClick = onSkipToFiles) {
+                Text("Continue")
+            }
         }
     }
 }

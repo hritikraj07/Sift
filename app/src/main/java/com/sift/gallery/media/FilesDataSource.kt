@@ -20,6 +20,7 @@ import com.sift.gallery.domain.model.StorageOverview
 import com.sift.gallery.permissions.GalleryPermissionHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 
 data class SafDeleteBatchResult(
@@ -110,11 +111,20 @@ class FilesDataSource(private val context: Context) {
         safFolders: List<SafFolder>,
         keptKeys: Set<String>
     ): List<DeviceFileItem> = withContext(Dispatchers.IO) {
-        val collected = ArrayList<DeviceFileItem>(256)
+        val collected = ArrayList<DeviceFileItem>(512)
         val seenKeys = HashSet<String>()
+        val seenPaths = HashSet<String>()
 
-        // 1. Accessible SAF document trees granted by the user.
-        // Deduplicate overlapping parent/child trees via canonical document keys.
+        val hasFilesystemAccess = GalleryPermissionHelper.hasAllFilesAccess(context) &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+
+        // 1. Automatic whole-shared-storage discovery when All Files Access is granted (Android 11+).
+        // Strictly skips Android/data, Android/obb, hidden dirs, and .thumbnails.
+        if (hasFilesystemAccess) {
+            loadAllFilesFromFilesystem(keptKeys, collected, seenKeys, seenPaths)
+        }
+
+        // 2. Accessible SAF document trees previously granted by the user (optional fallback / extra dirs).
         for (folder in safFolders) {
             if (!folder.isAccessible || !hasPersistedTreeAccess(folder.treeUri)) continue
             val treeUri = runCatching { folder.treeUri.toUri() }.getOrNull() ?: continue
@@ -129,20 +139,167 @@ class FilesDataSource(private val context: Context) {
                 maxDepth = 4,
                 keptKeys = keptKeys,
                 out = collected,
-                seenKeys = seenKeys
+                seenKeys = seenKeys,
+                seenPaths = seenPaths
             )
         }
 
-        // 2. MediaStore Audio (accessible via READ_MEDIA_AUDIO on API 33+ or READ_EXTERNAL_STORAGE).
-        if (GalleryPermissionHelper.hasAudioAccess(context)) {
-            loadMediaStoreAudio(keptKeys, collected, seenKeys)
+        // 3. When broad filesystem access is not granted, fall back to MediaStore Audio & Files.
+        if (!hasFilesystemAccess) {
+            if (GalleryPermissionHelper.hasAudioAccess(context)) {
+                loadMediaStoreAudio(keptKeys, collected, seenKeys, seenPaths)
+            }
+            loadMediaStoreNonMediaFiles(keptKeys, collected, seenKeys, seenPaths)
         }
-
-        // 3. MediaStore Files/Downloads (returns non-media files owned/visible on scoped storage or all on API <= 32).
-        loadMediaStoreNonMediaFiles(keptKeys, collected, seenKeys)
 
         collected
     }
+
+    private fun loadAllFilesFromFilesystem(
+        keptKeys: Set<String>,
+        out: MutableList<DeviceFileItem>,
+        seenKeys: MutableSet<String>,
+        seenPaths: MutableSet<String>
+    ) {
+        val root = runCatching { Environment.getExternalStorageDirectory() }.getOrNull() ?: return
+        if (!root.exists() || !root.canRead()) return
+        val rootPath = root.absolutePath.trimEnd(File.separatorChar)
+
+        // Prioritize document/download/audio directories first before large photo trees.
+        val topChildren = root.listFiles()?.sortedBy { dir ->
+            when (dir.name.lowercase(Locale.ROOT)) {
+                "download", "downloads" -> 0
+                "documents" -> 1
+                "music", "recordings", "podcasts", "audiobooks", "ringtones", "alarms", "notifications" -> 2
+                "dcim", "pictures", "movies" -> 4
+                else -> 3
+            }
+        } ?: return
+
+        val queue = ArrayDeque<Pair<File, Int>>()
+        for (child in topChildren) {
+            if (child.name.startsWith(".")) continue
+            queue.addLast(child to 0)
+        }
+
+        val maxFiles = 6_000
+        val maxDepth = 6
+        while (queue.isNotEmpty() && out.size < maxFiles) {
+            val (entry, depth) = queue.removeFirst()
+            if (entry.name.startsWith(".")) continue
+
+            val rel = entry.absolutePath.removePrefix(rootPath).trimStart(File.separatorChar)
+            val lowerRel = rel.lowercase(Locale.ROOT).replace('\\', '/')
+            // Strictly respect Android protected app-private directories.
+            if (lowerRel == "android/data" || lowerRel.startsWith("android/data/") ||
+                lowerRel == "android/obb" || lowerRel.startsWith("android/obb/") ||
+                lowerRel.contains("/.thumbnails")
+            ) {
+                continue
+            }
+
+            if (entry.isDirectory) {
+                if (depth < maxDepth && entry.canRead()) {
+                    entry.listFiles()?.forEach { sub ->
+                        if (!sub.name.startsWith(".")) queue.addLast(sub to depth + 1)
+                    }
+                }
+                continue
+            }
+
+            val absPath = entry.absolutePath
+            val pathKey = "path:${absPath.lowercase(Locale.ROOT)}"
+            if (!seenPaths.add(pathKey)) continue
+            val key = "fs:$absPath"
+            if (!seenKeys.add(key)) continue
+
+            val name = entry.name
+            val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                ?: "application/octet-stream"
+            val folderName = entry.parentFile?.name?.ifBlank { "Storage" } ?: "Storage"
+            val relParent = rel.substringBeforeLast(File.separatorChar, "")
+            val uri = Uri.fromFile(entry).toString()
+            out.add(
+                DeviceFileItem(
+                    id = key,
+                    mediaStoreId = null,
+                    uri = uri,
+                    treeUri = null,
+                    name = name,
+                    mimeType = mime,
+                    extension = ext,
+                    sizeBytes = entry.length().coerceAtLeast(0L),
+                    lastModifiedMs = entry.lastModified().coerceAtLeast(0L),
+                    folderName = folderName,
+                    relativePath = relParent,
+                    category = classifyCategory(name, mime, relParent, folderName),
+                    source = FileSource.FILESYSTEM,
+                    isDirectory = false,
+                    canDelete = entry.canWrite() || entry.parentFile?.canWrite() == true,
+                    isKept = key in keptKeys
+                )
+            )
+        }
+    }
+
+    fun fileExists(item: DeviceFileItem): Boolean {
+        return when (item.source) {
+            FileSource.FILESYSTEM -> {
+                val path = runCatching { item.uri.toUri().path }.getOrNull() ?: return false
+                File(path).exists()
+            }
+            FileSource.SAF -> {
+                val uri = runCatching { item.uri.toUri() }.getOrNull() ?: return false
+                runCatching {
+                    context.contentResolver.query(
+                        uri,
+                        arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                        null,
+                        null,
+                        null
+                    )?.use { it.moveToFirst() } == true
+                }.getOrDefault(false)
+            }
+            FileSource.MEDIASTORE -> {
+                val uri = runCatching { item.uri.toUri() }.getOrNull() ?: return false
+                runCatching {
+                    context.contentResolver.query(
+                        uri,
+                        arrayOf(MediaStore.MediaColumns._ID),
+                        null,
+                        null,
+                        null
+                    )?.use { it.moveToFirst() } == true
+                }.getOrDefault(false)
+            }
+        }
+    }
+
+    suspend fun deleteFilesystemFiles(items: List<DeviceFileItem>): SafDeleteBatchResult =
+        withContext(Dispatchers.IO) {
+            val deleted = mutableSetOf<String>()
+            val failed = mutableListOf<String>()
+            for (item in items) {
+                val path = runCatching { item.uri.toUri().path }.getOrNull()
+                if (path == null) {
+                    failed.add(item.name)
+                    continue
+                }
+                val file = File(path)
+                val ok = if (!file.exists()) {
+                    true // already deleted externally
+                } else {
+                    runCatching { file.delete() }.getOrDefault(false)
+                }
+                if (ok) {
+                    deleted.add(item.uri)
+                } else {
+                    failed.add(item.name)
+                }
+            }
+            SafDeleteBatchResult(deletedUris = deleted, failedNames = failed)
+        }
 
     suspend fun listSafDirectory(
         treeUriString: String,
@@ -225,9 +382,10 @@ class FilesDataSource(private val context: Context) {
         maxDepth: Int,
         keptKeys: Set<String>,
         out: MutableList<DeviceFileItem>,
-        seenKeys: MutableSet<String>
+        seenKeys: MutableSet<String>,
+        seenPaths: MutableSet<String>
     ) {
-        if (depth > maxDepth || out.size >= 4000) return
+        if (depth > maxDepth || out.size >= 6_000) return
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, documentId)
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -248,7 +406,7 @@ class FilesDataSource(private val context: Context) {
                 val modCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
                 val flagsCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS)
 
-                while (cursor.moveToNext() && out.size < 4000) {
+                while (cursor.moveToNext() && out.size < 6_000) {
                     val childId = cursor.getString(idCol) ?: continue
                     val name = (if (nameCol >= 0) cursor.getString(nameCol) else null) ?: continue
                     if (name.startsWith(".")) continue
@@ -265,6 +423,11 @@ class FilesDataSource(private val context: Context) {
                     val key = "saf:$docUri"
                     val canonicalKey = "safdoc:${treeUri.authority.orEmpty()}:$childId"
                     if (!seenKeys.add(canonicalKey)) continue
+                    if (childId.startsWith("primary:")) {
+                        val relFromDoc = childId.removePrefix("primary:")
+                        val absGuess = File(Environment.getExternalStorageDirectory(), relFromDoc).absolutePath
+                        if (!seenPaths.add("path:${absGuess.lowercase(Locale.ROOT)}")) continue
+                    }
                     val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
                     val resolvedMime = if (mime == "application/octet-stream" && ext.isNotEmpty()) {
                         MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: mime
@@ -305,7 +468,8 @@ class FilesDataSource(private val context: Context) {
                 maxDepth = maxDepth,
                 keptKeys = keptKeys,
                 out = out,
-                seenKeys = seenKeys
+                seenKeys = seenKeys,
+                seenPaths = seenPaths
             )
         }
     }
@@ -313,7 +477,8 @@ class FilesDataSource(private val context: Context) {
     private fun loadMediaStoreAudio(
         keptKeys: Set<String>,
         out: MutableList<DeviceFileItem>,
-        seenKeys: MutableSet<String>
+        seenKeys: MutableSet<String>,
+        seenPaths: MutableSet<String>
     ) {
         val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         val projection = arrayOf(
@@ -352,10 +517,16 @@ class FilesDataSource(private val context: Context) {
                     val uri = ContentUris.withAppendedId(collection, id).toString()
                     val rel = if (relCol >= 0) cursor.getString(relCol).orEmpty() else ""
                     val folder = rel.trim('/').substringAfterLast('/').ifBlank { "Music" }
-                    val dedupSig = "sig:${name.lowercase(Locale.ROOT)}:${if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L}"
+                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
+                    val absGuess = if (rel.isNotBlank()) {
+                        File(Environment.getExternalStorageDirectory(), "${rel.trimEnd('/')}/$name").absolutePath
+                    } else {
+                        null
+                    }
+                    if (absGuess != null && !seenPaths.add("path:${absGuess.lowercase(Locale.ROOT)}")) continue
+                    val dedupSig = "sig:${name.lowercase(Locale.ROOT)}:$size"
                     val key = "ms:$id"
                     if (!seenKeys.add(key) || !seenKeys.add(dedupSig)) continue
-                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
                     val modMs = (if (modCol >= 0) cursor.getLong(modCol) else 0L) * 1000L
                     val mime = (if (mimeCol >= 0) cursor.getString(mimeCol) else null) ?: "audio/*"
                     out.add(
@@ -386,7 +557,8 @@ class FilesDataSource(private val context: Context) {
     private fun loadMediaStoreNonMediaFiles(
         keptKeys: Set<String>,
         out: MutableList<DeviceFileItem>,
-        seenKeys: MutableSet<String>
+        seenKeys: MutableSet<String>,
+        seenPaths: MutableSet<String>
     ) {
         val collection = MediaStore.Files.getContentUri("external")
         val projection = arrayOf(
@@ -426,11 +598,25 @@ class FilesDataSource(private val context: Context) {
                     val id = cursor.getLong(idCol)
                     val name = (if (nameCol >= 0) cursor.getString(nameCol) else null) ?: continue
                     if (name.startsWith(".")) continue
-                    val mime = (if (mimeCol >= 0) cursor.getString(mimeCol) else null)
-                        ?: "application/octet-stream"
-                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
-                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
+                    val rawMime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+                    // MediaStore directory rows typically have null MIME_TYPE and 4 KB inode size.
+                    if (rawMime == DocumentsContract.Document.MIME_TYPE_DIR) continue
                     val rel = if (relCol >= 0) cursor.getString(relCol).orEmpty() else ""
+                    val absGuess = if (rel.isNotBlank()) {
+                        File(Environment.getExternalStorageDirectory(), "${rel.trimEnd('/')}/$name").absolutePath
+                    } else {
+                        null
+                    }
+                    if (absGuess != null) {
+                        val candidate = File(absGuess)
+                        if (candidate.isDirectory) continue
+                        if (rawMime.isNullOrBlank() && !name.contains('.')) continue
+                        if (!seenPaths.add("path:${absGuess.lowercase(Locale.ROOT)}")) continue
+                    } else if (rawMime.isNullOrBlank()) {
+                        continue
+                    }
+                    val mime = rawMime ?: "application/octet-stream"
+                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
                     val folder = rel.trim('/').substringAfterLast('/').ifBlank { "Shared Storage" }
                     val dedupSig = "sig:${name.lowercase(Locale.ROOT)}:$size"
                     val key = "ms:$id"

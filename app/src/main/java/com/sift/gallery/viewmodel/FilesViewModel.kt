@@ -54,7 +54,6 @@ data class FilesUiState(
         get() = !isLoading &&
             !isBrowsingFolder &&
             safFolders.isEmpty() &&
-            allFiles.isEmpty() &&
             !setupDismissed
     val selectedItems: List<DeviceFileItem>
         get() {

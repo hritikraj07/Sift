@@ -13,6 +13,7 @@ import com.sift.gallery.domain.model.MediaFilterMode
 import com.sift.gallery.domain.model.MediaItem
 import com.sift.gallery.domain.model.MediaMetadataDetail
 import com.sift.gallery.domain.model.PendingDeleteItem
+import com.sift.gallery.domain.model.PendingFileDeleteItem
 import com.sift.gallery.domain.model.PermissionAccessState
 import com.sift.gallery.domain.model.SafFolder
 import com.sift.gallery.domain.model.SessionSummary
@@ -50,6 +51,9 @@ class MainViewModel(val repository: SiftRepository) : ViewModel() {
     val pendingDeletions: StateFlow<List<PendingDeleteItem>> = repository.pendingDeletionsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val pendingFileDeletions: StateFlow<List<PendingFileDeleteItem>> = repository.pendingFileDeletionsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     val sessions: StateFlow<List<SessionSummary>> = repository.sessionsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -67,6 +71,9 @@ class MainViewModel(val repository: SiftRepository) : ViewModel() {
 
     private val _audioPermissionState = MutableStateFlow(PermissionAccessState.NOT_REQUESTED)
     val audioPermissionState: StateFlow<PermissionAccessState> = _audioPermissionState.asStateFlow()
+
+    private val _allFilesAccessGranted = MutableStateFlow(false)
+    val allFilesAccessGranted: StateFlow<Boolean> = _allFilesAccessGranted.asStateFlow()
 
     private val _storageOverview = MutableStateFlow(StorageOverview())
     val storageOverview: StateFlow<StorageOverview> = _storageOverview.asStateFlow()
@@ -92,10 +99,12 @@ class MainViewModel(val repository: SiftRepository) : ViewModel() {
             val state = repository.checkPermissionState(prefs.permissionRequestedOnce)
             _permissionState.value = state
             _audioPermissionState.value = repository.checkAudioPermissionState(prefs.audioPermissionRequestedOnce)
+            _allFilesAccessGranted.value = repository.hasAllFilesAccess()
             _storageOverview.value = repository.getStorageOverview()
             if (state == PermissionAccessState.FULL || state == PermissionAccessState.PARTIAL) {
                 repository.refreshMediaIndex()
             }
+            repository.pruneMissingPendingFileDeletions()
             repository.refreshFilesIndex()
         }
         viewModelScope.launch {
@@ -122,7 +131,9 @@ class MainViewModel(val repository: SiftRepository) : ViewModel() {
             val state = repository.checkPermissionState(requestedOnce)
             _permissionState.value = state
             _audioPermissionState.value = repository.checkAudioPermissionState(prefs.audioPermissionRequestedOnce)
+            _allFilesAccessGranted.value = repository.hasAllFilesAccess()
             _storageOverview.value = repository.getStorageOverview()
+            repository.pruneMissingPendingFileDeletions()
             repository.refreshMediaIndex()
             repository.refreshFilesIndex()
         }
@@ -199,6 +210,77 @@ class MainViewModel(val repository: SiftRepository) : ViewModel() {
         viewModelScope.launch {
             repository.undoAllPendingDeletions()
             _deleteMessage.value = "Cleared all pending deletions."
+        }
+    }
+
+    fun queueFilesForDeletion(items: List<DeviceFileItem>) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            repository.queueFilesForDeletion(items)
+        }
+    }
+
+    fun removePendingFileDeletion(fileKey: String) {
+        viewModelScope.launch {
+            repository.removePendingFileDeletions(listOf(fileKey))
+        }
+    }
+
+    fun clearPendingFileDeletions() {
+        viewModelScope.launch {
+            repository.clearPendingFileDeletions()
+            _deleteMessage.value = "Cleared all pending file deletions."
+        }
+    }
+
+    suspend fun confirmDeleteDirectFiles(items: List<PendingFileDeleteItem>): Pair<Int, List<String>> {
+        val fsTargets = items.filter { it.source == com.sift.gallery.domain.model.FileSource.FILESYSTEM }
+            .map { it.toDeviceFileItem() }
+        val safTargets = items.filter { it.source == com.sift.gallery.domain.model.FileSource.SAF }
+            .map { it.toDeviceFileItem() }
+
+        val removedKeys = mutableListOf<String>()
+        val failedNames = mutableListOf<String>()
+
+        if (fsTargets.isNotEmpty()) {
+            val res = repository.deleteFilesystemFiles(fsTargets)
+            val removedUriSet = res.deletedUris
+            fsTargets.filter { it.uri in removedUriSet }.forEach { removedKeys.add(it.id) }
+            failedNames.addAll(res.failedNames)
+        }
+        if (safTargets.isNotEmpty()) {
+            val res = repository.deleteSafFiles(safTargets)
+            val removedUriSet = res.deletedUris
+            safTargets.filter { it.uri in removedUriSet }.forEach { removedKeys.add(it.id) }
+            failedNames.addAll(res.failedNames)
+        }
+
+        if (removedKeys.isNotEmpty()) {
+            repository.removePendingFileDeletions(removedKeys)
+            repository.refreshFilesIndex()
+        }
+
+        _deleteMessage.value = buildString {
+            if (removedKeys.isNotEmpty()) {
+                val noun = if (removedKeys.size == 1) "file" else "files"
+                append("Deleted ${removedKeys.size} $noun.")
+            }
+            if (failedNames.isNotEmpty()) {
+                if (isNotEmpty()) append(" ")
+                append("Could not delete: ${failedNames.joinToString()}.")
+            }
+        }.ifBlank { null }
+
+        return removedKeys.size to failedNames
+    }
+
+    fun markMediaStoreFilesRemoved(removedIds: Set<Long>, targets: List<PendingFileDeleteItem>) {
+        if (removedIds.isEmpty()) return
+        val keys = targets.filter { it.mediaStoreId != null && it.mediaStoreId in removedIds }.map { it.fileKey }
+        if (keys.isEmpty()) return
+        viewModelScope.launch {
+            repository.removePendingFileDeletions(keys)
+            repository.refreshFilesIndex()
         }
     }
 

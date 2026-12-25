@@ -98,6 +98,7 @@ fun SiftNavHost(
     filesViewModel: FilesViewModel,
     onRequestPermission: () -> Unit,
     onRequestAudioPermission: () -> Unit,
+    onRequestAllFilesAccess: () -> Unit,
     onAddSafFolder: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onLaunchIntentSender: (IntentSender) -> Unit,
@@ -119,6 +120,8 @@ fun SiftNavHost(
     val isLoadingMedia by mainViewModel.isLoadingMedia.collectAsStateWithLifecycle()
     val mediaError by mainViewModel.mediaError.collectAsStateWithLifecycle()
     val pendingDeletions by mainViewModel.pendingDeletions.collectAsStateWithLifecycle()
+    val pendingFileDeletions by mainViewModel.pendingFileDeletions.collectAsStateWithLifecycle()
+    val allFilesAccessGranted by mainViewModel.allFilesAccessGranted.collectAsStateWithLifecycle()
     val sessions by mainViewModel.sessions.collectAsStateWithLifecycle()
     val activityStats by mainViewModel.activityStats.collectAsStateWithLifecycle()
     val safFolders by mainViewModel.safFolders.collectAsStateWithLifecycle()
@@ -264,8 +267,8 @@ fun SiftNavHost(
                     mediaItems = mediaItems,
                     albumCount = albums.size,
                     filesCount = filesState.categoryCounts[FileCategory.ALL] ?: 0,
-                    pendingDeleteCount = pendingDeletions.size,
-                    pendingDeleteBytes = pendingDeletions.sumOf { it.sizeBytes },
+                    pendingDeleteCount = pendingDeletions.size + pendingFileDeletions.size,
+                    pendingDeleteBytes = pendingDeletions.sumOf { it.sizeBytes } + pendingFileDeletions.sumOf { it.sizeBytes },
                     activeSession = activeSession,
                     isLoading = isLoadingMedia,
                     errorMessage = mediaError,
@@ -317,8 +320,14 @@ fun SiftNavHost(
                 FilesScreen(
                     uiState = filesState,
                     audioPermissionState = audioPermissionState,
+                    allFilesAccessGranted = allFilesAccessGranted,
+                    pendingFileDeleteCount = pendingFileDeletions.size,
                     storageOverview = storageOverview,
                     onRequestAudioPermission = onRequestAudioPermission,
+                    onRequestAllFilesAccess = onRequestAllFilesAccess,
+                    onOpenReviewDeletions = {
+                        navController.navigate(SiftRoutes.REVIEW) { launchSingleTop = true }
+                    },
                     onOpenAppSettings = onOpenAppSettings,
                     onAddSafFolder = onAddSafFolder,
                     onRemoveSafFolder = { treeUri ->
@@ -349,36 +358,10 @@ fun SiftNavHost(
                     onShareFiles = onShareDeviceFiles,
                     onKeepFiles = filesViewModel::keepFiles,
                     onDeleteFiles = { targets ->
-                        scope.launch {
-                            val safTargets = targets.filter { it.source == FileSource.SAF }
-                            val mediaTargets = targets.filter { it.source == FileSource.MEDIASTORE }
-                            var safDeleted = 0
-                            var safFailed = emptyList<String>()
-                            if (safTargets.isNotEmpty()) {
-                                val res = filesViewModel.deleteFilesSafPart(safTargets)
-                                safDeleted = res.first
-                                safFailed = res.second
-                            }
-                            if (mediaTargets.isNotEmpty()) {
-                                launchFileMediaStoreDelete(mediaTargets, false) { removedIds ->
-                                    if (removedIds.isNotEmpty()) {
-                                        filesViewModel.refresh()
-                                        filesViewModel.clearSelection()
-                                    }
-                                }
-                            } else if (safDeleted > 0) {
-                                filesViewModel.clearSelection()
-                            }
-                            val bannerParts = buildList {
-                                if (safDeleted > 0) add("Deleted $safDeleted folder file(s).")
-                                if (safFailed.isNotEmpty()) {
-                                    add("Could not remove: ${safFailed.joinToString()}.")
-                                }
-                            }
-                            if (bannerParts.isNotEmpty()) {
-                                filesViewModel.postStatus(bannerParts.joinToString(" "))
-                            }
-                        }
+                        mainViewModel.queueFilesForDeletion(targets)
+                        filesViewModel.clearSelection()
+                        val noun = if (targets.size == 1) "file" else "files"
+                        filesViewModel.postStatus("Added ${targets.size} $noun to deletion queue.")
                     },
                     onSwipeFiles = navigateToScope,
                     onDismissAccessSetup = filesViewModel::dismissAccessSetup,
@@ -408,7 +391,7 @@ fun SiftNavHost(
                     uiState = sortState,
                     permissionState = permissionState,
                     preferences = preferences,
-                    pendingDeleteCount = pendingDeletions.size,
+                    pendingDeleteCount = if (targetScope.isFileScope) pendingFileDeletions.size else pendingDeletions.size,
                     onBack = { navController.popBackStack() },
                     onRequestPermission = onRequestPermission,
                     onOpenAppSettings = onOpenAppSettings,
@@ -454,6 +437,7 @@ fun SiftNavHost(
             composable(SiftRoutes.REVIEW) {
                 ReviewDeletionsScreen(
                     pendingItems = pendingDeletions,
+                    pendingFileItems = pendingFileDeletions,
                     supportsTrash = mainViewModel.supportsTrash,
                     statusMessage = deleteMessage,
                     onBack = { navController.popBackStack() },
@@ -465,6 +449,26 @@ fun SiftNavHost(
                     onRestoreItem = mainViewModel::removeFromPendingDeletion,
                     onUndoAll = mainViewModel::undoAllPendingDeletions,
                     onConfirmRemoval = launchPendingPlan,
+                    onPreviewFile = { file -> onOpenDeviceFile(file.toDeviceFileItem()) },
+                    onRestoreFile = mainViewModel::removePendingFileDeletion,
+                    onUndoAllFiles = mainViewModel::clearPendingFileDeletions,
+                    onConfirmDeleteFiles = { targets ->
+                        scope.launch {
+                            val directTargets = targets.filter { it.source != FileSource.MEDIASTORE }
+                            val mediaTargets = targets.filter { it.source == FileSource.MEDIASTORE }
+                            if (directTargets.isNotEmpty()) {
+                                mainViewModel.confirmDeleteDirectFiles(directTargets)
+                            }
+                            if (mediaTargets.isNotEmpty()) {
+                                launchFileMediaStoreDelete(
+                                    mediaTargets.map { it.toDeviceFileItem() },
+                                    false
+                                ) { removedIds ->
+                                    mainViewModel.markMediaStoreFilesRemoved(removedIds, mediaTargets)
+                                }
+                            }
+                        }
+                    },
                     onDismissStatus = mainViewModel::consumeDeleteMessage
                 )
             }

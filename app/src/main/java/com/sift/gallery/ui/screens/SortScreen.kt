@@ -171,7 +171,7 @@ fun SortScreen(
                     )
                 }
             }
-            if (!isFileMode && pendingDeleteCount > 0) {
+            if (pendingDeleteCount > 0) {
                 Surface(
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
@@ -326,14 +326,14 @@ fun SortScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                     SummaryPill(
-                                        label = if (isFileMode) "Deleted" else "Marked delete",
+                                        label = "Marked delete",
                                         value = "${uiState.sessionDeletedCount}",
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
                             }
                             Spacer(modifier = Modifier.height(22.dp))
-                            if (!isFileMode && pendingDeleteCount > 0) {
+                            if (pendingDeleteCount > 0) {
                                 Button(
                                     onClick = onOpenReviewDeletions,
                                     modifier = Modifier
