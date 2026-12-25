@@ -28,12 +28,28 @@ jobs:
         id: setup_android
         uses: android-actions/setup-android@v4
         with:
-          # Explicitly avoid the deprecated legacy "tools" package and install
-          # only the packages required by Sift (compileSdk 37, build-tools 36.0.0).
-          packages: |
-            platform-tools
-            platforms;android-37.0
-            build-tools;36.0.0
+          # Pass a single-line package ID so setup-android accepts licenses and
+          # installs platform-tools without multiline string concatenation.
+          packages: "platform-tools"
+
+      - name: Install required Android SDK packages
+        id: install_android_packages
+        shell: bash
+        run: |
+          SDK_DIR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          if [ -z "$SDK_DIR" ] || [ ! -d "$SDK_DIR" ]; then
+            echo "::error::Android SDK directory is not configured or does not exist."
+            exit 1
+          fi
+          PACKAGES=(
+            "platforms;android-37.0"
+            "build-tools;36.0.0"
+          )
+          echo "Installing Android SDK packages:"
+          for pkg in "${PACKAGES[@]}"; do
+            echo "  - $pkg"
+          done
+          sdkmanager "${PACKAGES[@]}"
 
       - name: Verify Android SDK environment
         id: verify_android
@@ -65,10 +81,11 @@ jobs:
           ls -1 "$SDK_DIR/build-tools"
 
       - name: Diagnose Android SDK setup failure
-        if: failure() && (steps.setup_android.outcome == 'failure' || steps.verify_android.outcome == 'failure')
+        if: failure() && (steps.setup_android.outcome == 'failure' || steps.install_android_packages.outcome == 'failure' || steps.verify_android.outcome == 'failure')
         shell: bash
         run: |
           echo "=== SDK Failure Diagnostics ==="
+          echo "Expected packages: platform-tools, platforms;android-37.0, build-tools;36.0.0"
           java -version
           echo "JAVA_HOME=${JAVA_HOME:-<unset>}"
           echo "ANDROID_HOME=${ANDROID_HOME:-<unset>}"
