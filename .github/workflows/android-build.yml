@@ -25,46 +25,165 @@ jobs:
           java-version: "21"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        id: setup_android
+        uses: android-actions/setup-android@v4
+        with:
+          # Explicitly avoid the deprecated legacy "tools" package and install
+          # only the packages required by Sift (compileSdk 37, build-tools 36.0.0).
+          packages: |
+            platform-tools
+            platforms;android-37.0
+            build-tools;36.0.0
 
-      - name: Cache Gradle packages
+      - name: Verify Android SDK environment
+        id: verify_android
+        shell: bash
+        run: |
+          echo "Java version:"
+          java -version
+          echo "JAVA_HOME=${JAVA_HOME:-<unset>}"
+          echo "ANDROID_HOME=${ANDROID_HOME:-<unset>}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-<unset>}"
+          SDK_DIR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          if [ -z "$SDK_DIR" ] || [ ! -d "$SDK_DIR" ]; then
+            echo "::error::Android SDK directory is not configured or does not exist."
+            exit 1
+          fi
+          if [ ! -d "$SDK_DIR/platforms/android-37.0" ]; then
+            echo "::error::Missing required SDK platform: platforms;android-37.0"
+            if [ -d "$SDK_DIR/platforms" ]; then ls -la "$SDK_DIR/platforms"; fi
+            exit 1
+          fi
+          if [ ! -d "$SDK_DIR/build-tools/36.0.0" ]; then
+            echo "::error::Missing required SDK build-tools: build-tools;36.0.0"
+            if [ -d "$SDK_DIR/build-tools" ]; then ls -la "$SDK_DIR/build-tools"; fi
+            exit 1
+          fi
+          echo "Installed platforms:"
+          ls -1 "$SDK_DIR/platforms"
+          echo "Installed build-tools:"
+          ls -1 "$SDK_DIR/build-tools"
+
+      - name: Diagnose Android SDK setup failure
+        if: failure() && (steps.setup_android.outcome == 'failure' || steps.verify_android.outcome == 'failure')
+        shell: bash
+        run: |
+          echo "=== SDK Failure Diagnostics ==="
+          java -version
+          echo "JAVA_HOME=${JAVA_HOME:-<unset>}"
+          echo "ANDROID_HOME=${ANDROID_HOME:-<unset>}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-<unset>}"
+          echo "PATH=$PATH"
+          SDK_DIR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          if [ -n "$SDK_DIR" ] && [ -d "$SDK_DIR" ]; then
+            echo "SDK subdirectories:"
+            ls -la "$SDK_DIR"
+            if [ -d "$SDK_DIR/cmdline-tools" ]; then
+              echo "Installed cmdline-tools:"
+              ls -la "$SDK_DIR/cmdline-tools"
+            fi
+            if [ -d "$SDK_DIR/licenses" ]; then
+              echo "Accepted license files:"
+              ls -1 "$SDK_DIR/licenses"
+            fi
+            if [ -d "$SDK_DIR/platforms" ]; then
+              echo "Installed platforms:"
+              ls -1 "$SDK_DIR/platforms"
+            fi
+            if [ -d "$SDK_DIR/build-tools" ]; then
+              echo "Installed build-tools:"
+              ls -1 "$SDK_DIR/build-tools"
+            fi
+          fi
+          if command -v sdkmanager >/dev/null 2>&1; then
+            echo "sdkmanager path: $(command -v sdkmanager)"
+            sdkmanager --version
+          else
+            echo "sdkmanager not found on PATH"
+          fi
+
+      - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
       - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
 
-      - name: Decode release keystore
+      - name: Validate release signing secrets and decode keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        shell: bash
         run: |
-          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "::error::Release signing secrets are missing. Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD in repository secrets."
+          MISSING=()
+          [ -z "$KEYSTORE_BASE64" ] && MISSING+=("ANDROID_KEYSTORE_BASE64")
+          [ -z "$KEYSTORE_PASSWORD" ] && MISSING+=("ANDROID_KEYSTORE_PASSWORD")
+          [ -z "$KEY_ALIAS" ] && MISSING+=("ANDROID_KEY_ALIAS")
+          [ -z "$KEY_PASSWORD" ] && MISSING+=("ANDROID_KEY_PASSWORD")
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            echo "::error::Missing required GitHub Actions secret(s): ${MISSING[*]}. Configure them under Settings -> Secrets and variables -> Actions."
             exit 1
           fi
-          echo "$KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/sift-release.jks"
-          echo "SIFT_KEYSTORE_PATH=${{ runner.temp }}/sift-release.jks" >> "$GITHUB_ENV"
-          echo "SIFT_STORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-          echo "SIFT_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
-          echo "SIFT_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+          KEYSTORE_PATH="${RUNNER_TEMP}/sift-release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          if [ ! -s "$KEYSTORE_PATH" ]; then
+            echo "::error::Decoded keystore file is empty. Verify ANDROID_KEYSTORE_BASE64."
+            exit 1
+          fi
+          echo "SIFT_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
 
-      - name: Build and export signed release APK
-        run: ./gradlew :app:exportReleaseApk
+      - name: Build signed release APK
+        env:
+          SIFT_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SIFT_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SIFT_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --stacktrace
 
-      - name: Verify APK signature and exact output filename
+      - name: Verify APK, signature, application ID, and export sift.apk
+        shell: bash
         run: |
-          test -f release/sift.apk
-          BUILD_TOOLS_DIR="$(ls -d "$ANDROID_SDK_ROOT/build-tools/"* | sort -V | tail -n 1)"
-          "$BUILD_TOOLS_DIR/apksigner" verify --print-certs release/sift.apk
-          ls -lh release/sift.apk
+          RAW_APK="app/build/outputs/apk/release/app-release.apk"
+          OUT_APK="app/build/outputs/apk/release/sift.apk"
+
+          if [ ! -f "$RAW_APK" ]; then
+            echo "::error::Signed release APK not found at $RAW_APK. Refusing to publish an unsigned or debug APK."
+            ls -la app/build/outputs/apk/release/
+            exit 1
+          fi
+          if [ ! -s "$RAW_APK" ]; then
+            echo "::error::Release APK at $RAW_APK is empty."
+            exit 1
+          fi
+
+          SDK_DIR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          BUILD_TOOLS_DIR="$SDK_DIR/build-tools/36.0.0"
+
+          echo "Verifying APK signature..."
+          "$BUILD_TOOLS_DIR/apksigner" verify --print-certs "$RAW_APK"
+
+          echo "Verifying application ID..."
+          BADGING="$("$BUILD_TOOLS_DIR/aapt" dump badging "$RAW_APK")"
+          PKG_NAME="$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n 1)"
+          echo "Detected applicationId: $PKG_NAME"
+          if [ "$PKG_NAME" != "com.sift.gallery" ]; then
+            echo "::error::Unexpected applicationId '$PKG_NAME' (expected 'com.sift.gallery')."
+            exit 1
+          fi
+
+          cp -f "$RAW_APK" "$OUT_APK"
+          if [ ! -s "$OUT_APK" ]; then
+            echo "::error::Exported APK $OUT_APK is missing or empty."
+            exit 1
+          fi
+          ls -lh "$OUT_APK"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: sift-apk
-          path: release/sift.apk
+          path: app/build/outputs/apk/release/sift.apk
+          if-no-files-found: error
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -72,8 +191,9 @@ jobs:
         with:
           name: "Sift ${{ github.ref_name }}"
           generate_release_notes: true
-          files: release/sift.apk
+          files: app/build/outputs/apk/release/sift.apk
 
       - name: Remove temporary keystore
         if: always()
-        run: rm -f "${{ runner.temp }}/sift-release.jks"
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/sift-release.jks"
